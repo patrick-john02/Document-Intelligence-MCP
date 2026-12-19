@@ -1,0 +1,33 @@
+# Python caches and build output
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+htmlcov/
+.coverage
+.coverage.*
+
+# Secrets (only .env.example is committed)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Model artefacts and data (never commit weights or real documents)
+models/
+*.onnx
+*.safetensors
+*.bin
+data/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
