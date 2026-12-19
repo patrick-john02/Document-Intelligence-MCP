@@ -1,0 +1,43 @@
+[
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Return this server's name, version and enabled capability domains. Use it to check which document-intelligence capabilities are available before planning tool calls.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_server_info",
+    "outputSchema": {
+      "description": "Basic information about this MCP server.",
+      "properties": {
+        "enabled_domains": {
+          "description": "Capability domains whose tools this server exposes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The server's configured name.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The server package version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "enabled_domains"
+      ],
+      "title": "ServerInfo",
+      "type": "object"
+    },
+    "title": "Get server info"
+  }
+]
