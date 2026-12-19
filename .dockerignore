@@ -1,0 +1,38 @@
+.git/
+.github/
+
+# Python caches and build output
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+htmlcov/
+.coverage
+.coverage.*
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Model artefacts and data
+models/
+*.onnx
+*.safetensors
+*.bin
+data/
+
+# Large test fixtures
+tests/fixtures/large/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

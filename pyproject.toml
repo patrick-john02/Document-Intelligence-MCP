@@ -1,0 +1,99 @@
+[project]
+name = "document-intelligence-mcp"
+version = "0.1.0"
+description = "A modular MCP server for AI agents, providing document processing, OCR, classification, metadata extraction, hybrid retrieval, and knowledge discovery tools."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+dependencies = [
+    # Upper bound: SDK major versions have breaking changes (FastMCP -> MCPServer in 2.x).
+    "mcp>=2.4,<3",
+    "pydantic-settings>=2.7",
+]
+
+[project.scripts]
+docintel-mcp = "document_intelligence_mcp.__main__:main"
+
+[dependency-groups]
+dev = [
+    "mcp[cli]>=2.4,<3",
+    "pytest>=8.3",
+    "anyio>=4.6",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "import-linter>=2.1",
+    "pip-licenses>=5.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+target-version = "py313"
+line-length = 110
+src = ["src", "tests"]
+extend-exclude = ["examples"]  # SDK experiments, not part of the package
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC", "S", "T20"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]      # assert is the point of a test
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+strict = true
+files = ["src"]
+python_version = "3.13"
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "contract: agent-facing API contract tests (tool list and schema snapshots)",
+    "integration: tests that exercise a real transport or external service",
+]
+
+# ---------------------------------------------------------------- import-linter
+[tool.importlinter]
+root_packages = ["document_intelligence_mcp"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layers: mcp_api -> services -> domain"
+type = "layers"
+layers = [
+    "document_intelligence_mcp.mcp_api",
+    "document_intelligence_mcp.services",
+    "document_intelligence_mcp.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "domain is pure (no MCP, DB, web, agent framework or infrastructure imports)"
+type = "forbidden"
+source_modules = ["document_intelligence_mcp.domain"]
+forbidden_modules = [
+    "mcp",
+    "mcp_types",
+    "sqlalchemy",
+    "starlette",
+    "langchain",
+    "langgraph",
+    "document_intelligence_mcp.infrastructure",
+]
+
+[[tool.importlinter.contracts]]
+name = "services do not depend on MCP or agent frameworks"
+type = "forbidden"
+source_modules = ["document_intelligence_mcp.services"]
+forbidden_modules = ["mcp", "mcp_types", "langchain", "langgraph"]
+
+[[tool.importlinter.contracts]]
+name = "infrastructure does not know about the MCP interface layer"
+type = "forbidden"
+source_modules = ["document_intelligence_mcp.infrastructure"]
+forbidden_modules = ["document_intelligence_mcp.mcp_api"]
