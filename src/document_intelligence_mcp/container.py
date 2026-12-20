@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from document_intelligence_mcp.config import Settings
+from document_intelligence_mcp.infrastructure.postgres.pool import Database
 
 
 @dataclass
@@ -19,4 +20,4 @@ class Readiness:
 class AppContainer:
     settings: Settings
     readiness: Readiness = field(default_factory=Readiness)
-    # Phase 1+: services (retrieval, documents, ...) are added here as typed fields.
+    database: Database | None = None

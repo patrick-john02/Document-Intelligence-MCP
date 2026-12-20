@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Environment = Literal["dev", "test", "prod"]
@@ -23,6 +23,30 @@ DEFAULT_MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024
 
 # Comma-separated in the environment (DIMCP_ENABLED_DOMAINS=system,retrieval) rather than JSON.
 CsvList = Annotated[list[str], NoDecode]
+DATABASE_DOMAINS = frozenset({"documents", "retrieval"})
+
+
+class EmbeddingModel(BaseModel):
+    """Expected IDS registration. Prefix whitespace is significant."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    collection_name: str
+    provider: str
+    model_id: str
+    model_revision: str
+    embedding_dimension: int = Field(gt=0)
+    normalization: str
+    query_prefix: str
+    document_prefix: str
+    distance_metric: Literal["cosine"]
+
+    @field_validator("collection_name", "provider", "model_id", "model_revision", "normalization")
+    @classmethod
+    def _nonempty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Embedding identifiers must not be blank")
+        return value
 
 
 class Settings(BaseSettings):
@@ -31,6 +55,7 @@ class Settings(BaseSettings):
         env_file=None,  # .env is opt-in, see load_settings()
         extra="ignore",
         frozen=True,
+        hide_input_in_errors=True,
     )
 
     # Server
@@ -55,6 +80,27 @@ class Settings(BaseSettings):
 
     # Tool domains
     enabled_domains: CsvList = Field(default_factory=lambda: ["system"])
+
+    # The dedicated IDS reader is limited to ten connections across all replicas.
+    database_url: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    database_pool_size: int = Field(default=4, ge=1, le=10)
+    database_timeout_seconds: float = Field(default=10, gt=0, allow_inf_nan=False)
+    embedding_model: EmbeddingModel | None = None
+
+    @property
+    def needs_database(self) -> bool:
+        return not DATABASE_DOMAINS.isdisjoint(self.enabled_domains)
+
+    @model_validator(mode="after")
+    def _check_database(self) -> Self:
+        if self.needs_database:
+            if not self.database_url or not self.database_url.get_secret_value().startswith(
+                ("postgresql://", "postgres://")
+            ):
+                raise ValueError("Set DIMCP_DATABASE_URL to a PostgreSQL reader URL")
+            if "retrieval" in self.enabled_domains and self.embedding_model is None:
+                raise ValueError("Retrieval requires DIMCP_EMBEDDING_MODEL")
+        return self
 
     @field_validator("allowed_hosts", "allowed_origins", "enabled_domains", mode="before")
     @classmethod

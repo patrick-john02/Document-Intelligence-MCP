@@ -75,4 +75,4 @@ Arrows point inward. `import-linter` enforces these contracts in CI (see `[tool.
 
 ## Decisions
 
-See [`adr/`](adr/): 0001 official SDK, 0002 read-only DB views, 0003 identity propagation.
+See [`adr/`](adr/): 0001 official SDK, 0002 read-only DB views, 0003 identity propagation, 0004 [which IDS tools migrate and how](adr/0004-ids-tool-migration.md).

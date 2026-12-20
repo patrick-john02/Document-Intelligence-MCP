@@ -7,8 +7,10 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
+    "asyncpg>=0.32.0",
     # Upper bound: SDK major versions have breaking changes (FastMCP -> MCPServer in 2.x).
     "mcp>=2.4,<3",
+    "pgvector>=0.5.1",
     "pydantic-settings>=2.7",
 ]
 
@@ -24,6 +26,7 @@ dev = [
     "mypy>=1.13",
     "import-linter>=2.1",
     "pip-licenses>=5.0",
+    "asyncpg-stubs>=0.32.0",
 ]
 
 [build-system]
@@ -80,6 +83,8 @@ forbidden_modules = [
     "mcp",
     "mcp_types",
     "sqlalchemy",
+    "asyncpg",
+    "pgvector",
     "starlette",
     "langchain",
     "langgraph",

@@ -34,12 +34,13 @@ def test_reads_prefixed_environment_variables(monkeypatch: pytest.MonkeyPatch) -
 
 def test_list_settings_are_comma_separated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DIMCP_ENVIRONMENT", "test")
-    monkeypatch.setenv("DIMCP_ENABLED_DOMAINS", "system, retrieval,,")
+    monkeypatch.setenv("DIMCP_ENABLED_DOMAINS", "system, documents,,")
+    monkeypatch.setenv("DIMCP_DATABASE_URL", "postgresql://localhost/test")
     monkeypatch.setenv("DIMCP_ALLOWED_HOSTS", "mcp.internal:443,mcp.internal")
 
     settings = load_settings()
 
-    assert settings.enabled_domains == ["system", "retrieval"]
+    assert settings.enabled_domains == ["system", "documents"]
     assert settings.allowed_hosts == ["mcp.internal:443", "mcp.internal"]
 
 
