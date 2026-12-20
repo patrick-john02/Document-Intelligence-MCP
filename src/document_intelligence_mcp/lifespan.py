@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 
 from mcp.server.mcpserver import MCPServer
 
 from document_intelligence_mcp.container import AppContainer
+from document_intelligence_mcp.infrastructure.postgres.pool import open_database
 
 logger = logging.getLogger(__name__)
 
@@ -24,14 +26,21 @@ def make_lifespan(container: AppContainer) -> Lifespan:
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer[AppContainer]) -> AsyncIterator[AppContainer]:
-        async with AsyncExitStack() as _resources:
-            # Phase 1+: open the DB engine and load models for enabled domains here, e.g.
-            # engine = await _resources.enter_async_context(open_engine(container.settings))
+        async with AsyncExitStack() as resources:
+            active = container
+            if container.settings.needs_database:
+                container.readiness.reason = "checking database"
+                try:
+                    database = await resources.enter_async_context(open_database(container.settings))
+                except Exception:
+                    container.readiness.reason = "database startup failed"
+                    raise
+                active = replace(container, database=database)
             container.readiness.ready = True
             container.readiness.reason = "ready"
             logger.info("server ready", extra={"enabled_domains": container.settings.enabled_domains})
             try:
-                yield container
+                yield active
             finally:
                 container.readiness.ready = False
                 container.readiness.reason = "shutting down"
