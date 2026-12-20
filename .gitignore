@@ -2,15 +2,23 @@
 __pycache__/
 *.py[cod]
 .venv/
+.uv-cache/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.import_linter_cache/
 dist/
 build/
 *.egg-info/
 htmlcov/
 .coverage
 .coverage.*
+coverage.xml
+
+# Local server logs and MCP Inspector dependencies
+*.log
+logs/
+node_modules/
 
 # Secrets (only .env.example is committed)
 .env

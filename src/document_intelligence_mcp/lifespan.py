@@ -7,10 +7,15 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 
+import httpx
 from mcp.server.mcpserver import MCPServer
 
 from document_intelligence_mcp.container import AppContainer
+from document_intelligence_mcp.infrastructure.models import Inference
+from document_intelligence_mcp.infrastructure.postgres.archive import PostgresArchive
 from document_intelligence_mcp.infrastructure.postgres.pool import open_database
+from document_intelligence_mcp.services.documents import Documents
+from document_intelligence_mcp.services.retrieval import Retrieval
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +41,19 @@ def make_lifespan(container: AppContainer) -> Lifespan:
                     container.readiness.reason = "database startup failed"
                     raise
                 active = replace(container, database=database)
+                if container.verifier is not None:
+                    archive = PostgresArchive(database)
+                    settings = container.settings
+                    if "documents" in settings.enabled_domains:
+                        active = replace(active, documents=Documents(archive))
+                    if "retrieval" in settings.enabled_domains:
+                        http = await resources.enter_async_context(
+                            httpx.AsyncClient(timeout=20, trust_env=False)
+                        )
+                        active = replace(
+                            active,
+                            retrieval=Retrieval(archive, Inference(settings, http), settings.candidate_pool),
+                        )
             container.readiness.ready = True
             container.readiness.reason = "ready"
             logger.info("server ready", extra={"enabled_domains": container.settings.enabled_domains})

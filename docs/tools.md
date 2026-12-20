@@ -12,17 +12,24 @@ This is the public, agent-facing contract. The authoritative machine-readable ve
 - **Output (`structured_content`):** `{ "name": str, "version": str, "enabled_domains": [str] }`.
 - **Notes:** this tool deliberately returns no hostnames, paths, environment names or runtime versions.
 
+## Authenticated archive tools
+
+These read-only tools take their access scope from the signed IDS token on each call. Each returns IDS-compatible text plus structured `results` and `sources`. A denied document looks missing. Infrastructure errors produce a tool error with no sources.
+
+| Tool | Domain | Behavior |
+|---|---|---|
+| `search_documents` | retrieval | Fuses authorized vector and full-text hits. Parent expansion defaults to true. |
+| `find_documents` | retrieval | Groups hits by version and ranks by first hit. |
+| `lookup_reference` | retrieval | Matches reference codes in titles, filenames and chunks. |
+| `fetch_document_content` | documents | Reads up to 6,000 characters from ordered stored chunks by ID, title or filename. |
+| `fetch_parent_context` | documents | Checks the requested version and returns up to 3,000 characters. |
+
 ## Planned
 
-Wave 1 tools are migrated from IDS with the same names and argument schemas, so existing agent prompts keep working. See [ADR-0004](adr/0004-ids-tool-migration.md) for the full inventory, including the IDS tools that stay in IDS.
+See [ADR-0004](adr/0004-ids-tool-migration.md) for the remaining inventory.
 
 | Tool | Domain | Phase |
 |---|---|---|
-| `search_documents` | `retrieval` | 1 |
-| `find_documents` | `retrieval` | 1 |
-| `lookup_reference` | `retrieval` | 1 |
-| `fetch_document_content` | `documents` | 1 |
-| `fetch_parent_context` | `documents` | 1 |
 | `find_duplicates` | `documents` | wave 2 |
 | `classify_document` | `classification` | 3 |
 | `extract_metadata` | `metadata` | 3 |

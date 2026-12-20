@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse, Response
 from document_intelligence_mcp import __version__
 from document_intelligence_mcp.config import Settings
 from document_intelligence_mcp.container import AppContainer, Readiness
+from document_intelligence_mcp.infrastructure.auth import TokenVerifier
 from document_intelligence_mcp.lifespan import make_lifespan
 from document_intelligence_mcp.mcp_api.registry import register_domains
 
@@ -24,7 +25,12 @@ INSTRUCTIONS = (
 
 def create_server(settings: Settings) -> MCPServer[AppContainer]:
     """Build an independent, fully wired server. Call it once per process (or per test)."""
-    container = AppContainer(settings=settings)
+    verifier = None
+    if settings.needs_database and settings.jwt_public_key_file:
+        if settings.transport != "http" or not settings.http_stateless:
+            raise ValueError("Protected tools require stateless HTTP")
+        verifier = TokenVerifier(settings.jwt_public_key_file, settings.jwt_issuer)
+    container = AppContainer(settings=settings, verifier=verifier)
     server: MCPServer[AppContainer] = MCPServer(
         name=settings.server_name,
         version=__version__,
@@ -32,7 +38,7 @@ def create_server(settings: Settings) -> MCPServer[AppContainer]:
         lifespan=make_lifespan(container),
         log_level=None,  # we configure logging ourselves (observability.logging)
     )
-    register_domains(server, settings.enabled_domains)
+    register_domains(server, settings.enabled_domains, protected=verifier is not None)
     _add_health_routes(server, container.readiness)
     return server
 

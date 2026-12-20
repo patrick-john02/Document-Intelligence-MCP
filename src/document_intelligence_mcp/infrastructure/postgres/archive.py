@@ -1,0 +1,168 @@
+# ruff: noqa: S608 -- static SQL fragments only, all inputs bound by asyncpg.
+"""All reads join current IDS authorization facts before candidate selection."""
+
+import re
+from typing import Any
+
+from document_intelligence_mcp.domain.access import AccessScope
+from document_intelligence_mcp.domain.ports import Row
+from document_intelligence_mcp.infrastructure.postgres.pool import Database
+
+_SCOPE = """
+    v.clearance_level = ANY($1::text[])
+    AND ($2::int[] IS NULL OR v.document_id = ANY($2))
+"""
+_HITS = """
+    v.*, c.chunk_id, c.page_number, c.parent_chunk_id, c.content, c.chunk_index,
+    c.section_title, coalesce(c.chunk_type,'paragraph') AS chunk_type
+"""
+
+
+# Only constant projections and the shared access predicate are joined below.
+# All runtime values use asyncpg bind parameters.
+class PostgresArchive:
+    def __init__(self, database: Database):
+        self.database = database
+
+    async def _fetch(self, scope: AccessScope, sql: str, *args: Any) -> list[Row]:
+        async with self.database.acquire() as con:
+            rows = await con.fetch(sql, scope.clearance_levels, scope.target_doc_ids, *args)
+        return [dict(r) for r in rows]
+
+    async def versions(
+        self, scope: AccessScope, historical: bool, ids: list[int] | None, kind: str | None, year: int | None
+    ) -> list[int]:
+        rows = await self._fetch(
+            scope,
+            """
+            SELECT v.document_version_id FROM mcp_contract.v1_document_versions v
+            WHERE """
+            + _SCOPE
+            + """
+              AND ($3::bool OR v.is_current)
+              AND ($4::int[] IS NULL OR v.document_id=ANY($4))
+              AND ($5::text IS NULL OR v.doc_type=$5)
+              AND ($6::int IS NULL OR extract(year from v.series_years)=$6)
+        """,
+            historical,
+            scope.restrict(ids),
+            kind,
+            year,
+        )
+        return [r["document_version_id"] for r in rows]
+
+    async def parent(self, scope: AccessScope, version: int, parent_id: str) -> Row | None:
+        rows = await self._fetch(
+            scope,
+            """
+            SELECT v.*,p.parent_id,p.content,p.section_title,p.page_number,p.token_count
+            FROM mcp_contract.v1_document_versions v
+            JOIN mcp_contract.v1_parent_chunks p USING(document_version_id)
+            WHERE """
+            + _SCOPE
+            + """
+              AND v.document_version_id=$3 AND p.parent_id=$4 LIMIT 1
+        """,
+            version,
+            parent_id,
+        )
+        return rows[0] if rows else None
+
+    async def document(self, scope: AccessScope, reference: str) -> list[Row]:
+        # Keep page order and fetch just enough text to detect truncation.
+        return await self._fetch(
+            scope,
+            """
+            WITH chosen AS (
+                SELECT v.* FROM mcp_contract.v1_document_versions v
+                WHERE """
+            + _SCOPE
+            + """
+                  AND v.is_current
+                  AND CASE WHEN $4::bool THEN v.document_id::text=$3
+                       ELSE lower(v.title)=lower($3) OR lower(v.file_name)=lower($3) END
+                ORDER BY v.document_id, v.version_number DESC LIMIT 1
+            ), fragments AS (
+                SELECT v.*, c.page_number, c.chunk_id,c.chunk_index,left(c.content,6001) AS content,
+                       sum(length(c.content)+2) OVER (ORDER BY c.chunk_index)
+                           - length(c.content)-2 AS start_at
+                FROM chosen v JOIN mcp_contract.v1_chunks c USING(document_version_id)
+                WHERE c.content <> ''
+            ) SELECT * FROM fragments WHERE start_at<=6000 ORDER BY chunk_index
+        """,
+            reference.strip(),
+            reference.strip().isdigit(),
+        )
+
+    async def dense(self, scope: AccessScope, ids: list[int], vector: list[float], limit: int) -> list[Row]:
+        return await self._fetch(
+            scope,
+            "SELECT "
+            + _HITS
+            + """,
+                c.embedding OPERATOR(public.<=>) $4::public.vector AS vector_score
+            FROM mcp_contract.v1_chunk_embeddings c
+            JOIN mcp_contract.v1_document_versions v USING(document_version_id)
+            WHERE """
+            + _SCOPE
+            + """
+              AND v.document_version_id=ANY($3::int[])
+            ORDER BY vector_score LIMIT $5
+        """,
+            ids,
+            vector,
+            limit,
+        )
+
+    async def lexical(self, scope: AccessScope, ids: list[int], query: str, limit: int) -> list[Row]:
+        code = bool(re.search(r"[A-Za-z0-9]+[-_/\s]?[0-9]+", query))
+        return await self._fetch(
+            scope,
+            "SELECT "
+            + _HITS
+            + """,
+                ts_rank(c.search_vector,q) AS lexical_score
+            FROM mcp_contract.v1_chunks c
+            JOIN mcp_contract.v1_document_versions v USING(document_version_id)
+            CROSS JOIN plainto_tsquery('english',$4) q
+            CROSS JOIN LATERAL to_tsvector('english',coalesce(v.title,'')||' '||
+                coalesce(v.department_order,'')||' '||coalesce(v.file_name,'')) AS meta
+            WHERE """
+            + _SCOPE
+            + """
+              AND v.document_version_id=ANY($3::int[])
+              AND (c.search_vector @@ q OR ($5::bool AND c.content ILIKE $6)
+                   OR (c.chunk_index<3 AND meta @@ q))
+            ORDER BY ts_rank(c.search_vector,q)+ts_rank(meta,q) DESC,c.chunk_index ASC LIMIT $7
+        """,
+            ids,
+            query,
+            code,
+            f"%{query}%",
+            limit,
+        )
+
+    async def references(self, scope: AccessScope, ids: list[int], pattern: str) -> list[Row]:
+        return await self._fetch(
+            scope,
+            """
+            WITH eligible AS (
+                SELECT v.* FROM mcp_contract.v1_document_versions v
+                WHERE """
+            + _SCOPE
+            + """ AND v.document_version_id=ANY($3::int[])
+            ), hits AS (
+                SELECT c.document_version_id,c.page_number,c.chunk_id,c.chunk_index,c.content
+                FROM mcp_contract.v1_chunks c JOIN eligible USING(document_version_id)
+                WHERE c.content ~* $4 ORDER BY c.document_version_id,c.chunk_index LIMIT 200
+            )
+            SELECT v.*, v.document_version_id AS version_id,
+                   (v.title ~* $4 OR v.file_name ~* $4) AS title_hit,
+                   h.content,h.chunk_id,h.page_number
+            FROM eligible v LEFT JOIN hits h USING(document_version_id)
+            WHERE h.chunk_id IS NOT NULL OR v.title ~* $4 OR v.file_name ~* $4
+            ORDER BY v.document_version_id,h.chunk_index
+        """,
+            ids,
+            pattern,
+        )

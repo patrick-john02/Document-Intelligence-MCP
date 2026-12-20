@@ -86,6 +86,14 @@ class Settings(BaseSettings):
     database_pool_size: int = Field(default=4, ge=1, le=10)
     database_timeout_seconds: float = Field(default=10, gt=0, allow_inf_nan=False)
     embedding_model: EmbeddingModel | None = None
+    jwt_public_key_file: str | None = None
+    jwt_issuer: str = "ids"
+    ollama_url: str = "http://127.0.0.1:11434"
+    cloudflare_account_id: str | None = None
+    cloudflare_api_token: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    reranker_provider: Literal["ollama", "cloudflare", "disabled"] = "ollama"
+    reranker_model: str = "qwen2.5:1.5b-instruct"
+    candidate_pool: int = Field(default=20, ge=1, le=200)
 
     @property
     def needs_database(self) -> bool:

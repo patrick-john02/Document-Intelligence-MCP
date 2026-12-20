@@ -5,6 +5,558 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Retrieve the full text content and metadata of a specific document by its ID or title.",
+    "inputSchema": {
+      "properties": {
+        "document_ref": {
+          "description": "The document ID (e.g '5') or title/file name to fetch full readable text for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_ref"
+      ],
+      "type": "object"
+    },
+    "name": "fetch_document_content",
+    "outputSchema": {
+      "$defs": {
+        "Passage": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "content": {
+              "type": "string"
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score",
+            "title",
+            "content"
+          ],
+          "title": "Passage",
+          "type": "object"
+        },
+        "Source": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score"
+          ],
+          "title": "Source",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/Passage"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "results",
+        "sources"
+      ],
+      "title": "ArchiveOutput",
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Retrieve the full enclosing parent section for a child chunk to obtain surrounding context.",
+    "inputSchema": {
+      "properties": {
+        "document_version_id": {
+          "description": "The document version ID the child chunk belongs to.",
+          "type": "integer"
+        },
+        "parent_chunk_id": {
+          "description": "The parent chunk ID (e.g. 'P001') to retrieve full section context for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_version_id",
+        "parent_chunk_id"
+      ],
+      "type": "object"
+    },
+    "name": "fetch_parent_context",
+    "outputSchema": {
+      "$defs": {
+        "Passage": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "content": {
+              "type": "string"
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score",
+            "title",
+            "content"
+          ],
+          "title": "Passage",
+          "type": "object"
+        },
+        "Source": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score"
+          ],
+          "title": "Source",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/Passage"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "results",
+        "sources"
+      ],
+      "title": "ArchiveOutput",
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Find WHICH documents match a topic, person, office or purpose. Returns one row per document (ID, title, type, year, version, pages that matched, best excerpt). Use this for 'find/list documents about...' requests. Use search_documents instead when you need the passages that answer a specific question, and lookup_reference for an exact reference number.",
+    "inputSchema": {
+      "properties": {
+        "doc_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional document type filter. One of: clearance, communication, leaves, other. Use only when the user names a type."
+        },
+        "document_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional list of document IDs to search within."
+        },
+        "include_historical": {
+          "default": false,
+          "description": "Also include older versions. Default False.",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 10,
+          "description": "Maximum documents to return (1-20). Default 10.",
+          "type": "integer"
+        },
+        "query": {
+          "description": "What the documents are about, e.g. 'travel order of Juan Dela Cruz' or 'liquidation of cash advance for the 2025 seminar'.",
+          "type": "string"
+        },
+        "year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional 4-digit year. Use only when the user names a year."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "find_documents",
+    "outputSchema": {
+      "$defs": {
+        "Passage": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "content": {
+              "type": "string"
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score",
+            "title",
+            "content"
+          ],
+          "title": "Passage",
+          "type": "object"
+        },
+        "Source": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score"
+          ],
+          "title": "Source",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/Passage"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "results",
+        "sources"
+      ],
+      "title": "ArchiveOutput",
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Return this server's name, version and enabled capability domains. Use it to check which document-intelligence capabilities are available before planning tool calls.",
     "inputSchema": {
       "properties": {},
@@ -39,5 +591,413 @@
       "type": "object"
     },
     "title": "Get server info"
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Exact lookup of a reference number (voucher/OBR/PR/PO/JEV numbers, 'AO No. 14', account codes) in document titles, file names and text. Tolerates different separators, 'No.' and dropped leading zeros. Use this FIRST whenever the user gives a reference number.",
+    "inputSchema": {
+      "properties": {
+        "doc_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional document type filter. One of: clearance, communication, leaves, other. Use only when the user names a type."
+        },
+        "include_historical": {
+          "default": false,
+          "description": "Also include older versions. Default False.",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 10,
+          "description": "Maximum documents to return (1-20). Default 10.",
+          "type": "integer"
+        },
+        "reference": {
+          "description": "The reference number exactly as the user gave it, e.g. 'DV-2026-00128', 'AO No. 14', 'OBR 2025-01-0045', '1011-02-03'. Extra words are ignored.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference"
+      ],
+      "type": "object"
+    },
+    "name": "lookup_reference",
+    "outputSchema": {
+      "$defs": {
+        "Passage": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "content": {
+              "type": "string"
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score",
+            "title",
+            "content"
+          ],
+          "title": "Passage",
+          "type": "object"
+        },
+        "Source": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score"
+          ],
+          "title": "Source",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/Passage"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "results",
+        "sources"
+      ],
+      "title": "ArchiveOutput",
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Two-stage hybrid search internal documents: dense + lexical candidate generation (~20), RRF, Qwen cross-encoder reranking (top ~5-8), and parent context expansion with pre-retrieval clearance and version filtering.",
+    "inputSchema": {
+      "properties": {
+        "doc_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional document type filter. One of: clearance, communication, leaves, other. Use only when the user names a document type."
+        },
+        "document_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional list of specific document IDs to restrict search to."
+        },
+        "expand_parents": {
+          "default": true,
+          "description": "Include enclosing parent section (~1,200 tokens each). Defaults to True. Set False for concise excerpts.",
+          "type": "boolean"
+        },
+        "include_historical": {
+          "default": false,
+          "description": "Whether to include previous/historical document versions. Defaults to False (only searches current versions).",
+          "type": "boolean"
+        },
+        "query": {
+          "description": "Natural language search query, document code (e.g. DV-2026-00128, AO No. 14), or policy terms to find.",
+          "type": "string"
+        },
+        "top_k": {
+          "default": 4,
+          "description": "The maximum number of high-precision document excerpts to retrieve after reranking. Default is 4 (range: 1-6).",
+          "type": "integer"
+        },
+        "year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional 4-digit year filter (e.g. 2024). Use only when the user names a year."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "search_documents",
+    "outputSchema": {
+      "$defs": {
+        "Passage": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "content": {
+              "type": "string"
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score",
+            "title",
+            "content"
+          ],
+          "title": "Passage",
+          "type": "object"
+        },
+        "Source": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score"
+          ],
+          "title": "Source",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/Passage"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "results",
+        "sources"
+      ],
+      "title": "ArchiveOutput",
+      "type": "object"
+    }
   }
 ]

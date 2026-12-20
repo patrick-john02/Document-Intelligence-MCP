@@ -24,9 +24,10 @@ def register(server: MCPServer) -> None:
         annotations=READ_ONLY,
     )
     async def get_server_info(ctx: Context) -> ServerInfo:
-        settings = get_container(ctx).settings
+        container = get_container(ctx)
+        settings = container.settings
         return ServerInfo(
             name=settings.server_name,
             version=__version__,
-            enabled_domains=list(settings.enabled_domains),
+            enabled_domains=[d for d in settings.enabled_domains if d == "system" or container.verifier],
         )
