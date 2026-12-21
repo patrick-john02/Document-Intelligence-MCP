@@ -18,6 +18,7 @@ from mcp.server.mcpserver import MCPServer
 
 from document_intelligence_mcp import __version__
 from document_intelligence_mcp.container import AppContainer
+from document_intelligence_mcp.mcp_api.registry import register_domains
 
 pytestmark = [pytest.mark.contract, pytest.mark.anyio]
 
@@ -34,6 +35,8 @@ def _normalise(tools: list[Any]) -> list[dict[str, Any]]:
 
 
 async def test_tool_list_matches_snapshot(server: MCPServer[AppContainer]) -> None:
+    # Inspect the full published contract without credentials or opening a database.
+    register_domains(server, ["documents", "retrieval"], protected=True)
     async with Client(server) as client:
         actual = _normalise((await client.list_tools()).tools)
 

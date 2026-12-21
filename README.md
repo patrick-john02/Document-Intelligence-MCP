@@ -2,7 +2,7 @@
 
 A modular MCP server for AI agents, providing document processing, OCR, classification, metadata extraction, hybrid retrieval, and knowledge discovery tools through standardized Model Context Protocol interfaces.
 
-> **Status: B2 (database infrastructure).** The server runs over stdio and streamable HTTP. Only `get_server_info` is exposed. The optional database domains initialize resources for future tools. See [`docs/architecture.md`](docs/architecture.md) and [`docs/tools.md`](docs/tools.md).
+The default server exposes `get_server_info`. Five optional [archive tools](docs/tools.md) run over authenticated stateless HTTP.
 
 ## Requirements
 
@@ -29,12 +29,14 @@ Inspect it interactively with [MCP Inspector](https://github.com/modelcontextpro
 
 ```sh
 npx @modelcontextprotocol/inspector uv run docintel-mcp
+http://localhost:6274
 ```
+
 
 ## Run over HTTP
 
 ```sh
-uv run docintel-mcp --transport http --port 8000
+uv run docintel-mcp --transport http --port 8001
 curl http://127.0.0.1:8000/healthz   # {"status":"ok"}
 curl http://127.0.0.1:8000/readyz    # {"status":"ready"}
 ```
@@ -46,8 +48,17 @@ The MCP endpoint is `http://127.0.0.1:8000/mcp`, using stateless streamable HTTP
 The default `DIMCP_ENABLED_DOMAINS=system` opens no database connections.
 For database domains, provision the IDS B1 views and dedicated `docintel_mcp_ro`
 login in IDS first. This server never creates tables, applies migrations or
-changes grants. Use an isolated synthetic database until caller authorization
-is available.
+changes grants. In development and test environments, database domains
+without a verification key run startup checks only. Production deployments
+with database domains enabled require a JWT public key and fail startup
+if the key path is missing. To register the tools, use stateless HTTP and set
+checks only. To register the tools, use stateless HTTP and set
+`DIMCP_JWT_PUBLIC_KEY_FILE` to the PEM public key corresponding to the IDS
+signing key. Set `DIMCP_JWT_ISSUER` to the IDS issuer (default `ids`).
+Only IDS needs the private key. Each archive call requires an RS256 bearer
+token for `docintel-mcp` with `documents:read`, a subject, issuance and expiry
+times at most ten minutes apart, and resolved `clearance_levels`. An omitted
+`target_doc_ids` permits any cleared document. An empty list permits none.
 
 | Enabled domains | Required settings and startup checks |
 | --- | --- |
@@ -60,8 +71,11 @@ shows the single JSON setting for a synthetic model. Supply the intended query
 model's verified configuration independently. The check includes the collection
 name, provider, model ID, revision, dimension, normalization, both prefixes
 (including whitespace) and cosine distance. It compares declarations only.
-No query embeddings or network calls to model providers are made. If provenance
-is unresolved, omit `retrieval` and use `system,documents`.
+Startup makes no inference calls. If provenance is unresolved, omit
+`retrieval` and use `system,documents`. Pin the model served by Ollama to
+the registered revision. Set `DIMCP_RERANKER_PROVIDER` to `ollama` or
+`disabled` to match IDS. Selecting `cloudflare` for either model requires
+explicit credentials and permission to send queries or excerpts off-site.
 
 The lifespan opens one shared pool. `DIMCP_DATABASE_POOL_SIZE` defaults to 4.
 Budget across replicas for the IDS role's ten connections. Connection, checkout,
