@@ -106,8 +106,12 @@ class Settings(BaseSettings):
                 ("postgresql://", "postgres://")
             ):
                 raise ValueError("Set DIMCP_DATABASE_URL to a PostgreSQL reader URL")
+
             if "retrieval" in self.enabled_domains and self.embedding_model is None:
                 raise ValueError("Retrieval requires DIMCP_EMBEDDING_MODEL")
+
+            if self.environment == "prod" and not (self.jwt_public_key_file or "").strip():
+                raise ValueError("Production database domains require DIMCP_JWT_PUBLIC_KEY_FILE")
         return self
 
     @field_validator("allowed_hosts", "allowed_origins", "enabled_domains", mode="before")

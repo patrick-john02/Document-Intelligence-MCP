@@ -93,3 +93,49 @@ def test_settings_are_immutable(make_settings: SettingsFactory) -> None:
     settings: Settings = make_settings()
     with pytest.raises(ValidationError):
         settings.transport = "http"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("key_file", [None, "", " "])
+def test_prod_documents_require_jwt_public_key(
+    make_settings: SettingsFactory,
+    key_file: str | None,
+) -> None:
+    with pytest.raises(ValidationError, match="DIMCP_JWT_PUBLIC_KEY_FILE"):
+        make_settings(
+            environment="prod",
+            transport="http",
+            allowed_hosts=["mcp.internal"],
+            enabled_domains=["documents"],
+            database_url="postgresql://localhost/test",
+            jwt_public_key_file=key_file,
+        )
+
+
+def test_prod_documents_accept_configured_public_key(
+    make_settings: SettingsFactory,
+) -> None:
+    settings = make_settings(
+        environment="prod",
+        transport="http",
+        allowed_hosts=["mcp.internal"],
+        enabled_domains=["documents"],
+        database_url="postgresql://localhost/test",
+        jwt_public_key_file="public.pem",
+    )
+
+    assert settings.jwt_public_key_file == "public.pem"
+
+
+@pytest.mark.parametrize("environment", ["dev", "test"])
+def test_nonproduction_database_checks_allow_missing_public_key(
+    make_settings: SettingsFactory,
+    environment: str,
+) -> None:
+    settings = make_settings(
+        environment=environment,
+        enabled_domains=["documents"],
+        database_url="postgresql://localhost/test",
+    )
+
+    assert settings.needs_database is True
+    assert settings.jwt_public_key_file is None
