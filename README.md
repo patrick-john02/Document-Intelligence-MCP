@@ -48,7 +48,10 @@ The MCP endpoint is `http://127.0.0.1:8000/mcp`, using stateless streamable HTTP
 The default `DIMCP_ENABLED_DOMAINS=system` opens no database connections.
 For database domains, provision the IDS B1 views and dedicated `docintel_mcp_ro`
 login in IDS first. This server never creates tables, applies migrations or
-changes grants. Without a verification key the database domains run startup
+changes grants. In development and test environments, database domains
+without a verification key run startup checks only. Production deployments
+with database domains enabled require a JWT public key and fail startup
+if the key path is missing. To register the tools, use stateless HTTP and set
 checks only. To register the tools, use stateless HTTP and set
 `DIMCP_JWT_PUBLIC_KEY_FILE` to the PEM public key corresponding to the IDS
 signing key. Set `DIMCP_JWT_ISSUER` to the IDS issuer (default `ids`).
