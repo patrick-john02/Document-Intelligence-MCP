@@ -2,7 +2,7 @@
 
 A modular MCP server for AI agents, providing document processing, OCR, classification, metadata extraction, hybrid retrieval, and knowledge discovery tools through standardized Model Context Protocol interfaces.
 
-The default server exposes `get_server_info`. Five optional [archive tools](docs/tools.md) run over authenticated stateless HTTP.
+The default server exposes `get_server_info`. Five optional [document and search tools](docs/tools.md) and an opt-in [archive page reader](docs/archive-pages.md) run over authenticated stateless HTTP.
 
 ## Requirements
 
@@ -37,11 +37,11 @@ http://localhost:6274
 
 ```sh
 uv run docintel-mcp --transport http --port 8001
-curl http://127.0.0.1:8000/healthz   # {"status":"ok"}
-curl http://127.0.0.1:8000/readyz    # {"status":"ready"}
+curl http://127.0.0.1:8001/healthz   # {"status":"ok"}
+curl http://127.0.0.1:8001/readyz    # {"status":"ready"}
 ```
 
-The MCP endpoint is `http://127.0.0.1:8000/mcp`, using stateless streamable HTTP. Requests with an unexpected `Host` header are rejected. When you bind to `0.0.0.0` or run with `DIMCP_ENVIRONMENT=prod`, you must set `DIMCP_ALLOWED_HOSTS`. All settings are listed in [`.env.example`](.env.example).
+The MCP endpoint is `http://127.0.0.1:8001/mcp`, using stateless streamable HTTP. Requests with an unexpected `Host` header are rejected. When you bind to `0.0.0.0` or run with `DIMCP_ENVIRONMENT=prod`, you must set `DIMCP_ALLOWED_HOSTS`. All settings are listed in [`.env.example`](.env.example).
 
 ## IDS database startup
 
@@ -52,16 +52,16 @@ changes grants. In development and test environments, database domains
 without a verification key run startup checks only. Production deployments
 with database domains enabled require a JWT public key and fail startup
 if the key path is missing. To register the tools, use stateless HTTP and set
-checks only. To register the tools, use stateless HTTP and set
 `DIMCP_JWT_PUBLIC_KEY_FILE` to the PEM public key corresponding to the IDS
 signing key. Set `DIMCP_JWT_ISSUER` to the IDS issuer (default `ids`).
-Only IDS needs the private key. Each archive call requires an RS256 bearer
+Only IDS needs the private key. Each chat document or retrieval call requires an RS256 bearer
 token for `docintel-mcp` with `documents:read`, a subject, issuance and expiry
 times at most ten minutes apart, and resolved `clearance_levels`. An omitted
 `target_doc_ids` permits any cleared document. An empty list permits none.
 
 | Enabled domains | Required settings and startup checks |
 | --- | --- |
+| `system,archive_pages` | Same database requirements as documents plus `v1_archive_pages` and a dedicated `archive:pages` token for each call |
 | `system,documents` | `DIMCP_DATABASE_URL` and the v1 document versions, chunks and parent chunks views |
 | `system,retrieval` or `system,retrieval,documents` | Same plus the embedding views and an exact match between `DIMCP_EMBEDDING_MODEL` and one verified registration |
 

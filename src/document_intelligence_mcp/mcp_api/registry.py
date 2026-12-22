@@ -14,6 +14,7 @@ Registrar = Callable[[MCPServer], None]
 DOMAINS: dict[str, Registrar] = {
     "system": system.register,
     "documents": documents.register,
+    "archive_pages": documents.register_pages,
     "retrieval": retrieval.register,
 }
 

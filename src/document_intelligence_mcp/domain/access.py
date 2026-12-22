@@ -6,6 +6,7 @@ class AccessScope:
     subject: str
     clearance_levels: tuple[str, ...]
     target_doc_ids: tuple[int, ...] | None = None
+    archive_version_id: int | None = None
 
     def restrict(self, requested: list[int] | None) -> list[int] | None:
         if self.target_doc_ids is None:

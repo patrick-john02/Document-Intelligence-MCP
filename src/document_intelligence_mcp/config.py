@@ -23,7 +23,7 @@ DEFAULT_MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024
 
 # Comma-separated in the environment (DIMCP_ENABLED_DOMAINS=system,retrieval) rather than JSON.
 CsvList = Annotated[list[str], NoDecode]
-DATABASE_DOMAINS = frozenset({"documents", "retrieval"})
+DATABASE_DOMAINS = frozenset({"documents", "retrieval", "archive_pages"})
 
 
 class EmbeddingModel(BaseModel):

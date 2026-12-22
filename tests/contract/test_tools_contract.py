@@ -36,7 +36,7 @@ def _normalise(tools: list[Any]) -> list[dict[str, Any]]:
 
 async def test_tool_list_matches_snapshot(server: MCPServer[AppContainer]) -> None:
     # Inspect the full published contract without credentials or opening a database.
-    register_domains(server, ["documents", "retrieval"], protected=True)
+    register_domains(server, ["documents", "retrieval", "archive_pages"], protected=True)
     async with Client(server) as client:
         actual = _normalise((await client.list_tools()).tools)
 

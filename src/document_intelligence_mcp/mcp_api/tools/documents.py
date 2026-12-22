@@ -3,7 +3,7 @@ from typing import Annotated
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from document_intelligence_mcp.mcp_api.tools.archive import READ_ONLY, ArchiveResult, invoke
+from document_intelligence_mcp.mcp_api.tools.archive import READ_ONLY, ArchiveResult, failure, invoke
 
 
 def register(server: MCPServer) -> None:
@@ -46,3 +46,23 @@ def register(server: MCPServer) -> None:
         ],
     ) -> ArchiveResult:
         return await invoke(ctx, "documents", "fetch_document_content", document_ref=document_ref)
+
+
+PageNumber = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
+
+
+def register_pages(server: MCPServer) -> None:
+    @server.tool(
+        name="read_pages",
+        description=(
+            "Read extracted pages of the signed archive version. Page numbers are 1-based and inclusive. "
+            "Returns at most three pages and 6,000 text characters. Omit end_page for a single page."
+        ),
+        annotations=READ_ONLY,
+    )
+    async def read_pages(
+        ctx: Context, start_page: PageNumber = 1, end_page: PageNumber | None = None
+    ) -> ArchiveResult:
+        if end_page is not None and end_page < start_page:
+            return failure("end_page must be at least start_page.")
+        return await invoke(ctx, "documents", "read_pages", start_page=start_page, end_page=end_page)

@@ -30,11 +30,21 @@ async def open_database(settings: Settings) -> AsyncIterator[Database]:
     if not settings.database_url:
         raise ContractError("Missing DIMCP_DATABASE_URL")
     timeout = settings.database_timeout_seconds
-    expected = settings.embedding_model if "retrieval" in settings.enabled_domains else None
+    uses_embeddings = bool(
+        {"retrieval", "duplicates"}.intersection(
+            settings.enabled_domains
+        )
+    )
+
+    expected = (
+        settings.embedding_model
+        if uses_embeddings
+        else None
+    )
 
     async def initialize(connection: asyncpg.Connection[asyncpg.Record]) -> None:
         # Runs for every physical connection, including replacements after a disconnect.
-        await verify_contract(connection, expected)
+        await verify_contract(connection, expected, archive_pages="archive_pages" in settings.enabled_domains)
         if expected is not None:
             await register_vector(connection, schema="public")
 

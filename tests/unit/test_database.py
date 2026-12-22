@@ -156,3 +156,16 @@ async def test_failed_connection_never_ready(make_settings: SettingsFactory) -> 
     assert "host:invalid" not in str(error.value)
     assert not container.readiness.ready
     assert container.readiness.reason == "database startup failed"
+
+
+@pytest.mark.anyio
+async def test_page_view_required_only_when_enabled() -> None:
+    connection = _connection()
+    await verify_contract(connection, None)
+    with pytest.raises(ContractError, match="v1_archive_pages"):
+        await verify_contract(connection, None, archive_pages=True)
+    connection.fetch.return_value.extend(
+        ("v1_archive_pages", column, "text" if column == "content" else "int4")
+        for column in ("document_version_id", "page_number", "page_count", "content")
+    )
+    await verify_contract(connection, None, archive_pages=True)

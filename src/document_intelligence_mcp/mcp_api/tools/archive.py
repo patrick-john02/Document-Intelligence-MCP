@@ -31,7 +31,9 @@ async def invoke(ctx: Context, domain: str, operation: str, **kwargs: Any) -> Ca
     if not container.verifier or not ctx.headers:
         return failure("Access denied.")
     try:
-        scope = container.verifier.verify(ctx.headers.get("authorization", ""))
+        scope = container.verifier.verify(
+            ctx.headers.get("authorization", ""), archive_pages=operation == "read_pages"
+        )
     except Exception:
         return failure("Access denied.")
     service = container.documents if domain == "documents" else container.retrieval

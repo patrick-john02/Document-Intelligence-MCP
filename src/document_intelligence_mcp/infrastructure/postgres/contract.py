@@ -21,6 +21,7 @@ DOCUMENT_VIEWS = {
         parent_row_id:int4 document_id:int4 document_version_id:int4 parent_id:varchar
         section_title:varchar content:text page_number:int4 token_count:int4 metadata:jsonb""",
 }
+PAGE_VIEWS = {"v1_archive_pages": "document_version_id:int4 page_number:int4 page_count:int4 content:text"}
 RETRIEVAL_VIEWS = {
     "v1_chunk_embeddings": """
         embedding_id:varchar collection_id:uuid document_id:int4 document_version_id:int4
@@ -30,6 +31,30 @@ RETRIEVAL_VIEWS = {
         collection_id:uuid collection_name:text provider:text model_id:text model_revision:text
         embedding_dimension:int4 normalization:text query_prefix:text document_prefix:text
         distance_metric:text verified_at:timestamptz""",
+}
+
+DUPLICATE_VIEWS = {
+    "v1_duplicate_inputs": """
+        document_id:int4
+        document_version_id:int4
+        title:varchar
+        file_name:varchar
+        clearance_level:text
+        is_current:bool
+        has_checksum:bool
+        full_text:text
+    """,
+
+    "v1_exact_duplicate_pairs": """
+        source_version_id:int4
+        source_document_id:int4
+        source_clearance:text
+        candidate_version_id:int4
+        candidate_document_id:int4
+        file_name:varchar
+        title:varchar
+        candidate_clearance:text
+    """,
 }
 
 # Role defaults alone do not prevent access via PUBLIC, memberships or direct grants.
@@ -81,13 +106,22 @@ class ContractError(RuntimeError):
 
 
 async def verify_contract(
-    connection: asyncpg.Connection[asyncpg.Record], expected: EmbeddingModel | None
+    connection: asyncpg.Connection[asyncpg.Record],
+    expected: EmbeddingModel | None,
+    *,
+    archive_pages: bool = False,
+    duplicates:bool=False,
 ) -> None:
-    allowed = DOCUMENT_VIEWS | RETRIEVAL_VIEWS
+    required = (
+        DOCUMENT_VIEWS
+        | (RETRIEVAL_VIEWS if expected else {})
+        | (PAGE_VIEWS if archive_pages else {})
+        | (DUPLICATE_VIEWS if duplicates else {})
+    )
     if not await connection.fetchval(_CHECK_READER, list(allowed)):
         raise ContractError("Expected the restricted IDS docintel_mcp_ro login with read-only access")
 
-    required = DOCUMENT_VIEWS if expected is None else allowed
+    required = DOCUMENT_VIEWS | (RETRIEVAL_VIEWS if expected else {}) | (PAGE_VIEWS if archive_pages else {})
     rows = await connection.fetch(_COLUMNS, list(required))
     actual = {(view, column, kind) for view, column, kind in rows}
     for view, declaration in required.items():

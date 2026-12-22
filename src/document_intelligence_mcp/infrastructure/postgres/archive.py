@@ -29,6 +29,110 @@ class PostgresArchive:
             rows = await con.fetch(sql, scope.clearance_levels, scope.target_doc_ids, *args)
         return [dict(r) for r in rows]
 
+
+    #retrieve the source document
+    async def duplicate_input(
+        self,
+        scope: AccessScope,
+    ) -> Row | None:
+        rows = await self._fetch(
+            scope,
+            """
+            SELECT
+                v.document_id,
+                v.document_version_id,
+                v.has_checksum,
+                left(v.full_text, 6001) AS full_text
+            FROM mcp_contract.v1_duplicate_inputs v
+            WHERE """
+            + _SCOPE
+            + """
+              AND v.document_version_id = $3
+            LIMIT 1
+            """,
+            scope.archive_version_id,
+        )
+
+        return rows[0] if rows else None
+
+    #will do exact duplicate detection
+    # Finds other authorized documents with the same stored file checksum.
+    async def exact_duplicates(
+        self,
+        scope: AccessScope,
+        limit: int,
+    ) -> list[Row]:
+        return await self._fetch(
+            scope,
+            """
+            SELECT DISTINCT ON (p.candidate_document_id)
+                p.candidate_document_id AS document_id,
+                p.candidate_version_id AS document_version_id,
+                p.title,
+                p.file_name
+
+            FROM mcp_contract.v1_exact_duplicate_pairs p
+
+            WHERE p.source_version_id = $3
+
+              AND p.source_clearance = ANY($1::text[])
+
+              AND p.candidate_clearance = ANY($1::text[])
+
+              AND $2::int[] IS NULL
+
+            ORDER BY
+                p.candidate_document_id,
+                p.candidate_version_id DESC
+
+            LIMIT $4
+            """,
+            scope.archive_version_id,
+            limit,
+        )
+
+    #this uses vector databases
+    async def near_candidates(
+        self,
+        scope: AccessScope,
+        limit: int,
+    ) -> list[Row]:
+        return await self._fetch(
+            scope,
+            """
+            SELECT
+                candidate.document_id,
+                candidate.document_version_id,
+                candidate.title,
+                candidate.file_name,
+                left(candidate.full_text, 6001) AS full_text
+
+            FROM mcp_contract.v1_duplicate_inputs source
+
+            JOIN mcp_contract.v1_duplicate_inputs candidate
+              ON candidate.document_id <> source.document_id
+
+            WHERE source.document_version_id = $3
+
+              AND source.clearance_level = ANY($1::text[])
+
+              AND candidate.clearance_level = ANY($1::text[])
+
+              AND candidate.is_current
+
+              AND $2::int[] IS NULL
+
+            ORDER BY candidate.document_version_id DESC
+
+            LIMIT $4
+            """,
+            scope.archive_version_id,
+            limit,
+        )
+
+
+    
+
     async def versions(
         self, scope: AccessScope, historical: bool, ids: list[int] | None, kind: str | None, year: int | None
     ) -> list[int]:
@@ -50,6 +154,30 @@ class PostgresArchive:
             year,
         )
         return [r["document_version_id"] for r in rows]
+
+    async def pages(self, scope: AccessScope, start: int, end: int) -> list[Row]:
+        # For an out-of-range request, return the count without returning page text.
+        return await self._fetch(
+            scope,
+            """
+            SELECT v.document_id, v.document_version_id, v.file_name, v.title,
+                   p.page_number, p.page_count,
+                   CASE WHEN p.page_number >= $4 THEN left(
+                       regexp_replace(p.content, '^[[:space:]]+|[[:space:]]+$', '', 'g'), 6001
+                   ) END AS content
+            FROM mcp_contract.v1_archive_pages p
+            JOIN mcp_contract.v1_document_versions v USING (document_version_id)
+            WHERE """
+            + _SCOPE
+            + """
+              AND v.document_version_id = $3
+              AND (p.page_number BETWEEN $4 AND $5 OR ($4 > p.page_count AND p.page_number = 1))
+            ORDER BY p.page_number LIMIT 3
+        """,
+            scope.archive_version_id,
+            start,
+            end,
+        )
 
     async def parent(self, scope: AccessScope, version: int, parent_id: str) -> Row | None:
         rows = await self._fetch(

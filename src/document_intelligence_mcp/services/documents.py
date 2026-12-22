@@ -55,3 +55,46 @@ class Documents:
         )
         citation = source(row) | {"chunk_id": row["parent_id"]}
         return text, [citation], [citation | {"title": row["section_title"], "content": content}]
+
+    async def read_pages(
+        self, scope: AccessScope, start_page: int, end_page: int | None
+    ) -> tuple[str, list[Row], list[Row]]:
+        if scope.archive_version_id is None or not scope.target_doc_ids or len(scope.target_doc_ids) != 1:
+            raise ValueError("Missing archive target")
+        end = min(start_page + 2, end_page if end_page is not None else start_page)
+        if not 1 <= start_page <= end <= 2147483647:
+            raise ValueError("Invalid page range")
+        rows = await self.archive.pages(scope, start_page, end)
+        if not rows:
+            return "No extracted text is available for this document.", [], []
+        if any(
+            row["document_version_id"] != scope.archive_version_id
+            or row["document_id"] != scope.target_doc_ids[0]
+            for row in rows
+        ):
+            raise ValueError("Unexpected archive target")
+        total = rows[0]["page_count"]
+        if start_page > total:
+            return f"The document only has {total} page(s).", [], []
+
+        remaining = MAX_FETCH_DOC_CHARS
+        parts: list[str] = []
+        sources: list[Row] = []
+        results: list[Row] = []
+        for row in rows:
+            if not remaining:
+                break
+            number = row["page_number"]
+            if number != start_page + len(sources) or number > end:
+                raise ValueError("Unexpected archive page")
+            # SQL strips before taking a 6,001-character prefix. A space at
+            # that boundary may be inside a word sequence on a longer page.
+            text = row["content"] or ""
+            body = text[:remaining]
+            suffix = "\n[...page truncated]" if len(text) > remaining else ""
+            remaining -= len(body)
+            parts.append(f"--- Page {number} of {total} ---\n{body or '[no text on this page]'}{suffix}")
+            citation = source(row)
+            sources.append(citation)
+            results.append(citation | {"title": row["title"], "content": body})
+        return "\n\n".join(parts), sources, results

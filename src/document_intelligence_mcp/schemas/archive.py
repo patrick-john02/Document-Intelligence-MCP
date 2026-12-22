@@ -1,4 +1,4 @@
-"""Validated archive output, shared by all five tools."""
+"""Validated archive output, shared by document and retrieval tools."""
 
 from pydantic import BaseModel, FiniteFloat
 

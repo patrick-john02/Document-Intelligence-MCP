@@ -19,6 +19,7 @@ class Claims(BaseModel):
     exp: int
     clearance_levels: list[str] = Field(min_length=1)
     target_doc_ids: list[Annotated[int, Field(gt=0, le=2147483647)]] | None = None
+    archive_version_id: int | None = Field(default=None, gt=0, le=2147483647)
 
 
 class TokenVerifier:
@@ -29,7 +30,7 @@ class TokenVerifier:
         self.key = key
         self.issuer = issuer
 
-    def verify(self, header: str) -> AccessScope:
+    def verify(self, header: str, *, archive_pages: bool = False, duplicates:bool) -> AccessScope:
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise ValueError("Bearer token required")
@@ -42,12 +43,64 @@ class TokenVerifier:
             options={"require": ["exp", "iat", "sub", "iss", "aud"]},
         )
         c = Claims.model_validate(payload)
-        if not 0 < c.exp - c.iat <= 600 or "documents:read" not in c.scope.split():
-            raise ValueError("Invalid lifetime or scope")
+        if archive_pages:
+            if (
+                c.scope != "archive:pages"
+                or c.archive_version_id is None
+                or not c.target_doc_ids
+                or len(c.target_doc_ids) != 1
+            ):
+                raise ValueError("Expected a single archive target and version")
+        elif (
+            "archive_version_id" in payload
+            or "archive:pages" in c.scope.split()
+            or "documents:read" not in c.scope.split()
+        ):
+            raise ValueError("Invalid document scope")
+
+
+
+        if archive_pages and duplicates:
+            raise ValueError("Conflicting operation scopes")
+
+        if duplicates:
+            if (
+                c.scope != "archive:duplicates"
+                or c.archive_version_id is None
+                or "target_doc_ids" in payload
+            ):
+                raise ValueError(
+                    "Invalid duplicate detection scope"
+                )
+
+        elif archive_pages:
+            if (
+                c.scope != "archive:pages"
+                or c.archive_version_id is None
+                or not c.target_doc_ids
+                or len(c.target_doc_ids) != 1
+            ):
+                raise ValueError(
+                    "Expected a single archive target and version"
+                )
+
+        elif (
+            "archive_version_id" in payload
+            or "archive:pages" in c.scope.split()
+            or "archive:duplicates" in c.scope.split()
+            or "documents:read" not in c.scope.split()
+        ):
+            raise ValueError("Invalid document scope")
+
+
+
         if "target_doc_ids" in payload and c.target_doc_ids is None:
             raise ValueError("Invalid targets")
         if not set(c.clearance_levels) <= {"public", "internal", "confidential", "secret", "top_secret"}:
             raise ValueError("Invalid clearance")
         return AccessScope(
-            c.sub, tuple(c.clearance_levels), None if c.target_doc_ids is None else tuple(c.target_doc_ids)
+            c.sub,
+            tuple(c.clearance_levels),
+            None if c.target_doc_ids is None else tuple(c.target_doc_ids),
+            c.archive_version_id,
         )

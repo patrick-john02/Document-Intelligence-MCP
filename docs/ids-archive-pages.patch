@@ -1,0 +1,313 @@
+diff --git a/alembic/versions/c42b19a81d32_archive_pages.py b/alembic/versions/c42b19a81d32_archive_pages.py
+new file mode 100644
+--- /dev/null
++++ b/alembic/versions/c42b19a81d32_archive_pages.py
+@@ -0,0 +1,26 @@
++"""Expose indexed extraction text one page at a time."""
++
++from alembic import op
++
++revision = "c42b19a81d32"
++down_revision = "b10df167c531"
++branch_labels = None
++depends_on = None
++
++
++def upgrade() -> None:
++    op.execute("""
++        CREATE VIEW mcp_contract.v1_archive_pages AS
++        SELECT v.document_version_id, p.idx::integer AS page_number,
++               json_array_length(e.pages) AS page_count,
++               coalesce(p.item->>'text', '') AS content
++        FROM mcp_contract.v1_document_versions v
++        JOIN public.document_extractions e USING (document_version_id)
++        CROSS JOIN LATERAL json_array_elements(e.pages)
++            WITH ORDINALITY AS p(item, idx)
++    """)
++    op.execute("REVOKE ALL ON mcp_contract.v1_archive_pages FROM PUBLIC")
++
++
++def downgrade() -> None:
++    op.execute("DROP VIEW mcp_contract.v1_archive_pages")
+diff --git a/deployment/database/grant_mcp_access.sql b/deployment/database/grant_mcp_access.sql
+--- a/deployment/database/grant_mcp_access.sql
++++ b/deployment/database/grant_mcp_access.sql
+@@ -22,6 +22,7 @@
+ GRANT SELECT ON
+     mcp_contract.v1_document_versions,
+     mcp_contract.v1_chunks,
++    mcp_contract.v1_archive_pages,
+     mcp_contract.v1_parent_chunks,
+     mcp_contract.v1_embedding_model,
+     mcp_contract.v1_chunk_embeddings
+@@ -44,7 +45,8 @@
+                   OR (has_any_column_privilege(reader, c.oid, 'SELECT')
+                       AND NOT (n.nspname = 'mcp_contract' AND c.relkind = 'v'
+                                AND c.relname IN ('v1_document_versions', 'v1_chunks',
+-                                   'v1_parent_chunks', 'v1_embedding_model', 'v1_chunk_embeddings'))))
++                                   'v1_parent_chunks', 'v1_archive_pages',
++                                   'v1_embedding_model', 'v1_chunk_embeddings'))))
+        ) OR EXISTS (
+            SELECT FROM pg_sequence s JOIN pg_class c ON c.oid = s.seqrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+diff --git a/deployment/database/README.md b/deployment/database/README.md
+--- a/deployment/database/README.md
++++ b/deployment/database/README.md
+@@ -1,12 +1,13 @@
+ # IDS database contract for MCP v1
+ 
+-IDS owns migrations and writes. The MCP login reads five views in `mcp_contract`.
++IDS owns migrations and writes. The MCP login reads six views in `mcp_contract`.
+ ADR-0004 supplies the concrete view names for ADR-0002. ADR-0003's caller
+ identity and clearance checks are separate from database service permissions.
+ 
+ | View | Contract |
+ | --- | --- |
+ | `v1_document_versions` | One indexed version of a non-deleted document per row, including historical versions, lowercase clearance and OCR flags |
++| `v1_archive_pages` | Indexed version, 1-based page number, count and extracted text for archive:pages |
+ | `v1_chunks` | Child text, logical chunk ID, position, parent, page, allowlisted metadata and existing lexical search vector |
+ | `v1_parent_chunks` | Parent text and citation fields keyed by version and parent ID |
+ | `v1_embedding_model` | At most one verified active registration matching both collection UUID and name |
+diff --git a/test/test_mcp_contract.py b/test/test_mcp_contract.py
+--- a/test/test_mcp_contract.py
++++ b/test/test_mcp_contract.py
+@@ -16,6 +16,7 @@
+         department_order:varchar series_years:date version_number:int4 doc_type:varchar
+         classification_status:varchar clearance_level:text is_current:bool is_deleted:bool
+         status:varchar needs_text_review:bool text_verified:bool""",
++    "v1_archive_pages": "document_version_id:int4 page_number:int4 page_count:int4 content:text",
+     "v1_chunks": """
+         chunk_row_id:int4 document_id:int4 document_version_id:int4 chunk_id:text
+         chunk_index:int4 content:text page_number:int4 token_count:int4 parent_chunk_id:varchar
+@@ -93,6 +94,7 @@
+ @pytest.mark.parametrize("statement", [
+     "SELECT * FROM public.documents LIMIT 0",
+     "SELECT * FROM public.users LIMIT 0",
++    "SELECT * FROM public.document_extractions LIMIT 0",
+     "SELECT * FROM public.langchain_pg_embedding LIMIT 0",
+     "SELECT * FROM mcp_contract.embedding_model_registry LIMIT 0",
+     "DELETE FROM public.document_chunks WHERE false",
+@@ -182,6 +184,13 @@
+                 SELECT uuid,name,'test','fixture','r1',2,'unit','cosine',true,now()
+                 FROM langchain_pg_collection WHERE name='synthetic'
+             """))
++            await db.execute(text("""
++                INSERT INTO document_extractions
++                    (document_version_id,extractor,full_text,pages,page_count,char_count,is_scanned,created_at)
++                SELECT id,'fixture','AB',json_build_array(json_build_object('text','A'),
++                    json_build_object('text','B')),2,2,false,now()
++                FROM document_version WHERE id IN (12,61,71,81)
++            """))
+             # See the uncommitted fixtures with the actual reader's privileges.
+             await db.execute(text("SET LOCAL ROLE docintel_mcp_ro"))
+             assert await db.scalar(text("""
+@@ -193,6 +202,11 @@
+                 WHERE document_version_id IN (11,12,61,71,81) ORDER BY 1
+             """))
+             assert versions.all() == [(11, False), (12, True)]
++            pages = await db.execute(text("""
++                SELECT document_version_id,page_number,page_count,content
++                FROM mcp_contract.v1_archive_pages ORDER BY 1,2
++            """))
++            assert pages.all() == [(12,1,2,"A"), (12,2,2,"B")]
+             for view in ("v1_chunks", "v1_parent_chunks"):
+                 rows = await db.execute(text(f"""
+                     SELECT document_version_id, metadata FROM mcp_contract.{view}
+diff --git a/core/configurations.py b/core/configurations.py
+--- a/core/configurations.py
++++ b/core/configurations.py
+@@ -14,6 +14,7 @@
+     TOOLS_SOURCE: Literal["local", "mcp"] = "local"
+     RESEARCHER_TOOLS_SOURCE: Literal["local", "mcp"] | None = None
+     DOC_ANALYSIS_TOOLS_SOURCE: Literal["local", "mcp"] | None = None
++    ALON_PAGES_SOURCE: Literal["local", "mcp"] = "local"
+     MCP_URL: str = "http://127.0.0.1:8001/mcp"
+     MCP_PRIVATE_KEY_FILE: str | None = None
+     MCP_ISSUER: str = "ids"
+diff --git a/tools/mcp_client.py b/tools/mcp_client.py
+--- a/tools/mcp_client.py
++++ b/tools/mcp_client.py
+@@ -44,6 +44,10 @@
+     user = current_mcp_subject.get()
+     levels = current_allowed_clearance.get()
+     targets = current_target_doc_ids.get()
++    return _signed_client(user, levels, targets)
++
++
++def _signed_client(user, levels, targets, *, archive_version_id=None) -> Client:
+     path = app_settings.MCP_PRIVATE_KEY_FILE
+     if not user or not levels or not path:
+         raise ValueError("Missing MCP identity or signing configuration")
+@@ -64,6 +68,10 @@
+     }
+     if targets is not None:
+         claims["target_doc_ids"] = list(targets)
++    if archive_version_id is not None:
++        if not targets or len(targets) != 1:
++            raise ValueError("Archive reads require exactly one document")
++        claims.update(scope="archive:pages", archive_version_id=archive_version_id)
+     token = jwt.encode(claims, _signer(path), algorithm="RS256")
+     return Client(
+         app_settings.MCP_URL,
+@@ -71,6 +79,36 @@
+         cache=None,
+         read_timeout_seconds=45,
+     )
++
++
++async def archive_pages(
++    document_id: int, version_id: int, uploader_id: int, start: int, end: int
++) -> str:
++    levels = current_allowed_clearance.get()
++    targets = current_target_doc_ids.get()
++    if not uploader_id or (targets is not None and document_id not in targets):
++        raise ValueError("Invalid archive target")
++    client = _signed_client(
++        str(uploader_id), levels, [document_id], archive_version_id=version_id
++    )
++    async with asyncio.timeout(60), client:
++        response = await client.call_tool("read_pages", {"start_page": start, "end_page": end})
++    if response.is_error or not response.structured_content:
++        raise RuntimeError("Archive page read failed")
++    data = response.structured_content
++    sources = [Citation.model_validate(s) for s in data["sources"]]
++    if len(sources) > 3 or sources != [Citation.model_validate(r) for r in data["results"]]:
++        raise ValueError("Invalid page results")
++    for number, source in enumerate(sources, start):
++        if (
++            source.document_id != document_id or source.document_version_id != version_id
++            or source.page_number != number or number > end
++        ):
++            raise ValueError("Out-of-scope archive page")
++    text = "\n".join(b.text for b in response.content if b.type == "text")
++    if not text.strip():
++        raise ValueError("Empty page response")
++    return text
+ 
+ 
+ async def _request(name: str, arguments: dict) -> tuple[str, list[dict], list[dict]]:
+diff --git a/tools/archiving/archive_tools.py b/tools/archiving/archive_tools.py
+--- a/tools/archiving/archive_tools.py
++++ b/tools/archiving/archive_tools.py
+@@ -29,6 +29,7 @@
+ from sqlalchemy.orm import selectinload
+ 
+ from api.models.document import DocumentModel, DocumentVersion, DocumentClassifications
++from core.configurations import app_settings
+ from core.dependencies import SessionLocal, deps
+ from rag.classification.labels import DOC_TYPES, UNKNOWN_LABEL
+ from rag.classification.text import build_classification_text
+@@ -467,12 +468,26 @@
+ 
+ 
+ @tool("read_pages")
+-async def read_pages(start_page: int = 1, end_page: int = 1) -> str:
++async def read_pages(start_page: int = 1, end_page: Optional[int] = None) -> str:
+     """Read additional extracted pages (1-based, inclusive) of the document being archived.
+     Call this ONLY when the pre-fetched page(s) in the dossier are a cover sheet, blank,
+     or do not clearly identify the document type and key fields. At most 3 pages per call."""
+-    async with SessionLocal() as session:
+-        v = await _load_version(session, _version_id())
++    version_id = _version_id()
++    end_page = start_page if end_page is None else end_page
++    if not 1 <= start_page <= end_page <= 2147483647:
++        return "Use an inclusive page range starting at 1 or higher."
++    if app_settings.ALON_PAGES_SOURCE == "mcp":
++        from tools.mcp_client import archive_pages
++
++        async with SessionLocal() as session:
++            document_id, uploader_id = (await session.execute(
++                select(DocumentVersion.document_id, DocumentVersion.uploaded_by_id)
++                .where(DocumentVersion.id == version_id)
++            )).one()
++        return await archive_pages(document_id, version_id, uploader_id, start_page, end_page)
++
++    async with SessionLocal() as session:
++        v = await _load_version(session, version_id)
+     return _format_pages(v.extraction if v else None, start_page=start_page, end_page=end_page)
+ 
+ 
+diff --git a/test/test_archive_pages_client.py b/test/test_archive_pages_client.py
+new file mode 100644
+--- /dev/null
++++ b/test/test_archive_pages_client.py
+@@ -0,0 +1,79 @@
++"""Synthetic checks for version-bound archive pages."""
++
++import asyncio
++from types import SimpleNamespace
++from unittest.mock import AsyncMock, MagicMock
++
++import pytest
++
++from tools import mcp_client as mcp
++
++
++def test_page_claims(monkeypatch):
++    monkeypatch.setattr(mcp.app_settings, "MCP_PRIVATE_KEY_FILE", "unused")
++    monkeypatch.setattr(mcp.app_settings, "MCP_URL", "http://127.0.0.1:8001/mcp")
++    monkeypatch.setattr(mcp, "_signer", lambda _: object())
++    encode = MagicMock(return_value="test")
++    monkeypatch.setattr(mcp.jwt, "encode", encode)
++    monkeypatch.setattr(mcp, "Client", MagicMock())
++    mcp._signed_client("8", ["internal"], [10], archive_version_id=42)
++    claims = encode.call_args.args[0]
++    assert claims["sub"] == "8"
++    assert claims["scope"] == "archive:pages"
++    assert claims["target_doc_ids"] == [10]
++    assert claims["archive_version_id"] == 42
++
++
++def test_archive_pages_rejects_wrong_version_and_failures(monkeypatch):
++    client = MagicMock()
++    client.__aenter__.return_value = client
++    client.call_tool = AsyncMock()
++    signed = MagicMock(return_value=client)
++    monkeypatch.setattr(mcp, "_signed_client", signed)
++    row = dict(document_id=10, document_version_id=42, page_number=2, file_name="a.pdf",
++               chunk_id=None, score=None)
++    response = SimpleNamespace(is_error=False, structured_content={"sources":[row], "results":[row]},
++                               content=[SimpleNamespace(type="text", text="page two")])
++    client.call_tool.return_value = response
++    token = mcp.current_allowed_clearance.set(["internal"])
++    try:
++        assert asyncio.run(mcp.archive_pages(10, 42, 8, 2, 2)) == "page two"
++        signed.assert_called_once_with("8", ["internal"], [10], archive_version_id=42)
++        client.call_tool.assert_awaited_once_with("read_pages", {"start_page": 2, "end_page": 2})
++        row["document_version_id"] = 43
++        with pytest.raises(ValueError, match="Out-of-scope"):
++            asyncio.run(mcp.archive_pages(10, 42, 8, 2, 2))
++        response.is_error = True
++        with pytest.raises(RuntimeError):
++            asyncio.run(mcp.archive_pages(10, 42, 8, 2, 2))
++    finally:
++        mcp.current_allowed_clearance.reset(token)
++
++
++def test_alon_routes_only_targeted_reads(monkeypatch):
++    from tools.archiving import archive_tools as alon
++
++    session = MagicMock()
++    session.__aenter__.return_value = session
++    session.execute = AsyncMock(return_value=MagicMock())
++    session.execute.return_value.one.return_value = (10, 8)
++    monkeypatch.setattr(alon, "SessionLocal", lambda: session)
++    pages = [{"text": "one"}, {"text": "two"}]
++    local = AsyncMock(return_value=SimpleNamespace(extraction=SimpleNamespace(pages=pages)))
++    monkeypatch.setattr(alon, "_load_version", local)
++    remote = AsyncMock(return_value="--- Page 2 of 2 ---\ntwo")
++    monkeypatch.setattr(mcp, "archive_pages", remote)
++    version = alon.current_archive_version_id.set(42)
++    try:
++        monkeypatch.setattr(alon.app_settings, "ALON_PAGES_SOURCE", "local")
++        expected = asyncio.run(alon.read_pages.ainvoke({"start_page": 2}))
++        remote.assert_not_awaited()
++        monkeypatch.setattr(alon.app_settings, "ALON_PAGES_SOURCE", "mcp")
++        assert asyncio.run(alon.read_pages.ainvoke({"start_page": 2})) == expected
++        remote.assert_awaited_once_with(10, 42, 8, 2, 2)
++        remote.side_effect = RuntimeError("denied")
++        with pytest.raises(RuntimeError, match="denied"):
++            asyncio.run(alon.read_pages.ainvoke({}))
++        local.assert_awaited_once()
++    finally:
++        alon.current_archive_version_id.reset(version)

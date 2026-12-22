@@ -786,6 +786,184 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read extracted pages of the signed archive version. Page numbers are 1-based and inclusive. Returns at most three pages and 6,000 text characters. Omit end_page for a single page.",
+    "inputSchema": {
+      "properties": {
+        "end_page": {
+          "anyOf": [
+            {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "start_page": {
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "read_pages",
+    "outputSchema": {
+      "$defs": {
+        "Passage": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "content": {
+              "type": "string"
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score",
+            "title",
+            "content"
+          ],
+          "title": "Passage",
+          "type": "object"
+        },
+        "Source": {
+          "properties": {
+            "chunk_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "integer"
+            },
+            "document_version_id": {
+              "type": "integer"
+            },
+            "file_name": {
+              "type": "string"
+            },
+            "page_number": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "document_id",
+            "document_version_id",
+            "file_name",
+            "page_number",
+            "chunk_id",
+            "score"
+          ],
+          "title": "Source",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/Passage"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "results",
+        "sources"
+      ],
+      "title": "ArchiveOutput",
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Two-stage hybrid search internal documents: dense + lexical candidate generation (~20), RRF, Qwen cross-encoder reranking (top ~5-8), and parent context expansion with pre-retrieval clearance and version filtering.",
     "inputSchema": {
       "properties": {

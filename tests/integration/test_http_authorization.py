@@ -58,7 +58,7 @@ def call(make_settings, signer, archive, tmp_path, monkeypatch):
     settings = make_settings(
         transport="http",
         http_json_response=True,
-        enabled_domains=["documents"],
+        enabled_domains=["documents", "archive_pages"],
         database_url="postgresql://localhost/test",
         jwt_public_key_file=str(key),
     )
@@ -72,7 +72,7 @@ def call(make_settings, signer, archive, tmp_path, monkeypatch):
     app = create_server(settings).streamable_http_app(**http_options(settings))
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
 
-        def invoke(*, extra=None, wrong_key=False, **claims):
+        def invoke(*, extra=None, wrong_key=False, pages=None, **claims):
             now = int(time.time())
             payload = (
                 dict(
@@ -98,8 +98,10 @@ def call(make_settings, signer, archive, tmp_path, monkeypatch):
                     "id": 1,
                     "method": "tools/call",
                     "params": {
-                        "name": "fetch_parent_context",
-                        "arguments": {"document_version_id": 1, "parent_chunk_id": "P001", **(extra or {})},
+                        "name": "fetch_parent_context" if pages is None else "read_pages",
+                        "arguments": pages
+                        if pages is not None
+                        else {"document_version_id": 1, "parent_chunk_id": "P001", **(extra or {})},
                     },
                 },
             )
@@ -145,3 +147,120 @@ def test_backend_failure_is_not_not_found(call, archive):
     assert result["isError"]
     assert "unavailable" in result["content"][0]["text"]
     assert "private query" not in str(result)
+
+
+PAGE_CLAIMS = dict(scope="archive:pages", target_doc_ids=[10], archive_version_id=42)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"scope": "documents:read"},
+        {"scope": "documents:read archive:pages"},
+        {"archive_version_id": None},
+        {"archive_version_id": True},
+        {"archive_version_id": 0},
+        {"target_doc_ids": []},
+        {"target_doc_ids": [10, 11]},
+        {"target_doc_ids": None},
+    ],
+)
+def test_invalid_page_token(call, archive, change):
+    assert call(pages={}, **(PAGE_CLAIMS | change))["isError"]
+    archive.pages.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"document_version_id": 5},
+        {"archive_version_id": 5},
+        {"start_page": 0},
+        {"start_page": 3, "end_page": 2},
+        {"end_page": 2**31},
+    ],
+)
+def test_invalid_page_arguments(call, archive, args):
+    assert call(pages=args, **PAGE_CLAIMS)["isError"]
+    archive.pages.assert_not_awaited()
+
+
+def test_tokens_cannot_cross_operations(call, archive):
+    assert call(**PAGE_CLAIMS)["isError"]
+    assert call(pages={})["isError"]
+    archive.parent.assert_not_awaited()
+    archive.pages.assert_not_awaited()
+
+
+def test_signed_page_range_and_budget(call, archive):
+    scope = AccessScope("one", ("internal",), (10,), 42)
+    archive.pages.return_value = [
+        dict(
+            document_id=10,
+            document_version_id=42,
+            title="Example",
+            file_name="test.pdf",
+            page_number=i,
+            page_count=8,
+            content=body,
+        )
+        for i, body in enumerate(["abc", "", "Z" * 6000], 2)
+    ]
+    result = call(pages={"start_page": 2, "end_page": 8}, **PAGE_CLAIMS)
+    archive.pages.assert_awaited_once_with(scope, 2, 4)
+    text = result["content"][0]["text"]
+    assert "--- Page 2 of 8 ---\nabc" in text
+    assert "[no text on this page]" in text
+    assert text.endswith("[...page truncated]")
+    data = result["structuredContent"]
+    assert [s["page_number"] for s in data["sources"]] == [2, 3, 4]
+    assert sum(len(r["content"]) for r in data["results"]) == 6000
+
+
+def test_page_miss_and_backend_error(call, archive):
+    archive.pages.return_value = []
+    missing = call(pages={"start_page": 4}, **PAGE_CLAIMS)
+    assert archive.pages.await_args.args[1:] == (4, 4)
+    assert missing["structuredContent"] == {"results": [], "sources": []}
+    archive.pages.return_value = [{"page_count": 3, "document_id": 10, "document_version_id": 42}]
+    beyond = call(pages={"start_page": 4}, **PAGE_CLAIMS)
+    assert beyond["content"][0]["text"] == "The document only has 3 page(s)."
+    archive.pages.side_effect = ConnectionError("sensitive detail")
+    error = call(pages={}, **PAGE_CLAIMS)
+    assert error["isError"] and "sensitive detail" not in str(error)
+
+
+def test_page_prefix_can_end_in_whitespace(call, archive):
+    archive.pages.return_value = [
+        dict(
+            document_id=10,
+            document_version_id=42,
+            title="Example",
+            file_name="test.pdf",
+            page_number=1,
+            page_count=1,
+            content="z" * 5999 + "  ",
+        )
+    ]
+    result = call(pages={}, **PAGE_CLAIMS)
+    assert result["content"][0]["text"].endswith("z \n[...page truncated]")
+    assert result["structuredContent"]["results"][0]["content"].endswith("z ")
+
+
+@pytest.mark.parametrize("change", [{"document_id": 11}, {"document_version_id": 43}, {"page_number": 2}])
+def test_unexpected_page_rows_are_rejected(call, archive, change):
+    archive.pages.return_value = [
+        dict(
+            document_id=10,
+            document_version_id=42,
+            title="Example",
+            file_name="test.pdf",
+            page_number=1,
+            page_count=2,
+            content="unrelated page",
+        )
+        | change
+    ]
+    result = call(pages={}, **PAGE_CLAIMS)
+    assert result["isError"]
+    assert "unrelated page" not in str(result)

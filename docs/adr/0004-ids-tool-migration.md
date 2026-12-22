@@ -4,6 +4,14 @@
 - **Date:** 2026-12-20
 - **Extends:** ADR-0002 (read-only views), ADR-0003 (identity as a signed JWT)
 
+## Follow-up on 2026-12-22
+
+The current IDS ingestion chain schedules archive review after indexing. The [opt-in page reader](../archive-pages.md)
+adds a remote backend for the local `read_pages` wrapper. This narrows the original stay-in-IDS decision
+for one operation only. The dossier, agent and other five wrappers stay local. The separate
+`archive:pages` token binds one indexed version and cannot be used for chat retrieval.
+Pre-index workflows remain local. No production cutover is implied.
+
 ## Context
 
 The Intelligent-Document-Search (IDS) agents use LangChain `@tool`s from IDS's `tools/` package. They run inside the LangGraph process and read access control from request-scoped `ContextVar`s:

@@ -44,7 +44,7 @@ def make_lifespan(container: AppContainer) -> Lifespan:
                 if container.verifier is not None:
                     archive = PostgresArchive(database)
                     settings = container.settings
-                    if "documents" in settings.enabled_domains:
+                    if {"documents", "archive_pages"}.intersection(settings.enabled_domains):
                         active = replace(active, documents=Documents(archive))
                     if "retrieval" in settings.enabled_domains:
                         http = await resources.enter_async_context(

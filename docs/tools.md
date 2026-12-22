@@ -24,6 +24,16 @@ These read-only tools take their access scope from the signed IDS token on each 
 | `fetch_document_content` | documents | Reads up to 6,000 characters from ordered stored chunks by ID, title or filename. |
 | `fetch_parent_context` | documents | Checks the requested version and returns up to 3,000 characters. |
 
+### Optional archive page reader
+
+| Tool | Domain | Behavior |
+| --- | --- | --- |
+| `read_pages` | `archive_pages` | Reads the signed indexed version's stored extraction. Optional `start_page` defaults to 1. Optional `end_page` defaults to the start. Inclusive, up to three pages and 6,000 text characters plus headings and markers. |
+
+Requires the dedicated `archive:pages` scope, exactly one `target_doc_ids` entry and a positive
+`archive_version_id` in the IDS token. Neither ID is a tool argument. Chat and archive tokens
+are mutually exclusive. See the [IDS patch, rollout order and example](archive-pages.md).
+
 ## Planned
 
 See [ADR-0004](adr/0004-ids-tool-migration.md) for the remaining inventory.
