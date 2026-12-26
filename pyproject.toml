@@ -10,7 +10,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     # Upper bound: SDK major versions have breaking changes (FastMCP -> MCPServer in 2.x).
     "httpx>=0.29.0",
-    "mcp>=2.4,<3",
+    "mcp>=2.4.1,<3",
     "numpy>=2.5.5",
     "pgvector>=0.5.1",
     "pydantic-settings>=2.7",
