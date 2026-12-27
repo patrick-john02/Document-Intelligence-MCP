@@ -1,0 +1,1223 @@
+From 5a235d97d4cec8a4012a50e204b0e920cca2f974 Mon Sep 17 00:00:00 2001
+From: handoff <handoff@example.invalid>
+Date: Sun, 27 Dec 2026 23:30:21 +0800
+Subject: [PATCH 2/2] Add find_duplicates
+
+---
+ docs/adr/0004-ids-tool-migration.md           |   9 +
+ docs/tools.md                                 |  13 +-
+ src/document_intelligence_mcp/config.py       |   8 +-
+ src/document_intelligence_mcp/container.py    |   2 +
+ src/document_intelligence_mcp/domain/dedup.py |  26 +--
+ .../domain/duplicates.py                      |  14 ++
+ .../infrastructure/postgres/archive.py        | 107 +++++-------
+ .../infrastructure/postgres/pool.py           |  12 +-
+ src/document_intelligence_mcp/lifespan.py     |  12 +-
+ .../mcp_api/registry.py                       |   3 +-
+ .../mcp_api/tools/archive.py                  |  27 ++-
+ .../mcp_api/tools/duplicates.py               |  44 +++++
+ .../services/duplicates.py                    | 141 +++++++++++++++
+ tests/contract/snapshots/tools.json           | 103 +++++++++++
+ tests/contract/test_tools_contract.py         |   2 +-
+ tests/integration/test_http_duplicates.py     | 160 ++++++++++++++++++
+ tests/unit/test_database.py                   |  20 +++
+ tests/unit/test_duplicates.py                 | 160 ++++++++++++++++++
+ 18 files changed, 770 insertions(+), 93 deletions(-)
+ create mode 100644 src/document_intelligence_mcp/mcp_api/tools/duplicates.py
+ create mode 100644 src/document_intelligence_mcp/services/duplicates.py
+ create mode 100644 tests/integration/test_http_duplicates.py
+ create mode 100644 tests/unit/test_duplicates.py
+
+diff --git a/docs/adr/0004-ids-tool-migration.md b/docs/adr/0004-ids-tool-migration.md
+index b24884d..8825e7b 100644
+--- a/docs/adr/0004-ids-tool-migration.md
++++ b/docs/adr/0004-ids-tool-migration.md
+@@ -12,6 +12,15 @@ for one operation only. The dossier, agent and other five wrappers stay local. T
+ `archive:pages` token binds one indexed version and cannot be used for chat retrieval.
+ Pre-index workflows remain local. No production cutover is implied.
+ 
++## Follow-up: duplicate checks (wave 2)
++
++`find_duplicates` adds a remote backend for the archiving `check_duplicates` wrapper only, in the
++`duplicates` domain. The chat `detect_duplicates` tool and shelf voting stay in IDS. Its token uses
++the `archive:duplicates` scope with the runner's version and uploader clearance, and no
++`target_doc_ids`. Candidate policy: exact checksum matches cover every non-deleted version, whether
++or not it is indexed. Near and semantic checks use the indexed embeddings of current versions. The
++source document is always excluded. Rollout follows `DUPLICATES_SOURCE=local|mcp`, which defaults to `local`.
++
+ ## Context
+ 
+ The Intelligent-Document-Search (IDS) agents use LangChain `@tool`s from IDS's `tools/` package. They run inside the LangGraph process and read access control from request-scoped `ContextVar`s:
+diff --git a/docs/tools.md b/docs/tools.md
+index cfc7119..be3f268 100644
+--- a/docs/tools.md
++++ b/docs/tools.md
+@@ -34,13 +34,24 @@ Requires the dedicated `archive:pages` scope, exactly one `target_doc_ids` entry
+ `archive_version_id` in the IDS token. Neither ID is a tool argument. Chat and archive tokens
+ are mutually exclusive. See the [IDS patch, rollout order and example](archive-pages.md).
+ 
++### Optional duplicate check
++
++| Tool | Domain | Behavior |
++| --- | --- | --- |
++| `find_duplicates` | `duplicates` | Takes no arguments. Checks the signed version for exact checksum matches, near-identical text and semantic similarity among documents the clearance allows. Returns up to 10 matches, one per document, strongest evidence first. |
++
++Requires the dedicated `archive:duplicates` scope, a positive `archive_version_id` and **no**
++`target_doc_ids` claim. The version is never a tool argument. `skipped_checks` lists any check that
++did not run fully (`exact`, `near`, `semantic`, `near_coverage`, `result_limit`). An empty match list
++proves nothing while it is non-empty. A missing and an unauthorized source give the same error.
++Requires `DIMCP_EMBEDDING_MODEL`. See [the migration handoff](find-duplicates.md).
++
+ ## Planned
+ 
+ See [ADR-0004](adr/0004-ids-tool-migration.md) for the remaining inventory.
+ 
+ | Tool | Domain | Phase |
+ |---|---|---|
+-| `find_duplicates` | `documents` | wave 2 |
+ | `classify_document` | `classification` | 3 |
+ | `extract_metadata` | `metadata` | 3 |
+ | `extract_document_text` | `extraction` | 4 |
+diff --git a/src/document_intelligence_mcp/config.py b/src/document_intelligence_mcp/config.py
+index 172f388..bff2ee4 100644
+--- a/src/document_intelligence_mcp/config.py
++++ b/src/document_intelligence_mcp/config.py
+@@ -23,7 +23,9 @@ DEFAULT_MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024
+ 
+ # Comma-separated in the environment (DIMCP_ENABLED_DOMAINS=system,retrieval) rather than JSON.
+ CsvList = Annotated[list[str], NoDecode]
+-DATABASE_DOMAINS = frozenset({"documents", "retrieval", "archive_pages"})
++DATABASE_DOMAINS = frozenset({"documents", "retrieval", "archive_pages", "duplicates"})
++# Domains that embed text with the IDS model and therefore need its registration.
++EMBEDDING_DOMAINS = frozenset({"retrieval", "duplicates"})
+ 
+ 
+ class EmbeddingModel(BaseModel):
+@@ -107,8 +109,8 @@ class Settings(BaseSettings):
+             ):
+                 raise ValueError("Set DIMCP_DATABASE_URL to a PostgreSQL reader URL")
+ 
+-            if "retrieval" in self.enabled_domains and self.embedding_model is None:
+-                raise ValueError("Retrieval requires DIMCP_EMBEDDING_MODEL")
++            if not EMBEDDING_DOMAINS.isdisjoint(self.enabled_domains) and self.embedding_model is None:
++                raise ValueError("Retrieval and duplicates require DIMCP_EMBEDDING_MODEL")
+ 
+             if self.environment == "prod" and not (self.jwt_public_key_file or "").strip():
+                 raise ValueError("Production database domains require DIMCP_JWT_PUBLIC_KEY_FILE")
+diff --git a/src/document_intelligence_mcp/container.py b/src/document_intelligence_mcp/container.py
+index 9779e50..d55459e 100644
+--- a/src/document_intelligence_mcp/container.py
++++ b/src/document_intelligence_mcp/container.py
+@@ -8,6 +8,7 @@ from document_intelligence_mcp.config import Settings
+ from document_intelligence_mcp.infrastructure.auth import TokenVerifier
+ from document_intelligence_mcp.infrastructure.postgres.pool import Database
+ from document_intelligence_mcp.services.documents import Documents
++from document_intelligence_mcp.services.duplicates import Duplicates
+ from document_intelligence_mcp.services.retrieval import Retrieval
+ 
+ 
+@@ -27,3 +28,4 @@ class AppContainer:
+     verifier: TokenVerifier | None = None
+     documents: Documents | None = None
+     retrieval: Retrieval | None = None
++    duplicates: Duplicates | None = None
+diff --git a/src/document_intelligence_mcp/domain/dedup.py b/src/document_intelligence_mcp/domain/dedup.py
+index 9f86722..22d1f94 100644
+--- a/src/document_intelligence_mcp/domain/dedup.py
++++ b/src/document_intelligence_mcp/domain/dedup.py
+@@ -102,6 +102,10 @@ class MinHashEngine:
+         return float(intersection / union) if union > 0 else 0.0
+ 
+ 
++def _ratio(a: Sequence[str], b: Sequence[str]) -> float:
++    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
++
++
+ class TokenDistanceComparator:
+     @staticmethod
+     def token_sort_ratio(text_a: str, text_b: str) -> float:
+@@ -111,9 +115,9 @@ class TokenDistanceComparator:
+             return 1.0
+         if not tokens_a or not tokens_b:
+             return 0.0
+-        sorted_a = " ".join(tokens_a)
+-        sorted_b = " ".join(tokens_b)
+-        return difflib.SequenceMatcher(None, sorted_a, sorted_b).ratio()
++        # Compare word sequences with autojunk off. On joined strings over 200 characters,
++        # difflib's autojunk discards common letters and near-identical texts score about 0.
++        return _ratio(tokens_a, tokens_b)
+ 
+     @staticmethod
+     def token_set_ratio(text_a: str, text_b: str) -> float:
+@@ -128,15 +132,11 @@ class TokenDistanceComparator:
+         diff_a = sorted(set_a.difference(set_b))
+         diff_b = sorted(set_b.difference(set_a))
+ 
+-        str_inter = " ".join(intersection)
+-        str_inter_diff_a = f"{str_inter} {' '.join(diff_a)}".strip()
+-        str_inter_diff_b = f"{str_inter} {' '.join(diff_b)}".strip()
+-
+-        ratio1 = difflib.SequenceMatcher(None, str_inter, str_inter_diff_a).ratio()
+-        ratio2 = difflib.SequenceMatcher(None, str_inter, str_inter_diff_b).ratio()
+-        ratio3 = difflib.SequenceMatcher(None, str_inter_diff_a, str_inter_diff_b).ratio()
+-
+-        return float(max(ratio1, ratio2, ratio3))
++        inter_a = intersection + diff_a
++        inter_b = intersection + diff_b
++        return float(
++            max(_ratio(intersection, inter_a), _ratio(intersection, inter_b), _ratio(inter_a, inter_b))
++        )
+ 
+     @staticmethod
+     def token_levenshtein_distance(tokens_a: Sequence[str], tokens_b: Sequence[str]) -> int:
+@@ -175,7 +175,7 @@ class TokenDistanceComparator:
+         lines_a = [line.strip() for line in text_a.splitlines() if line.strip()]
+         lines_b = [line.strip() for line in text_b.splitlines() if line.strip()]
+ 
+-        matcher = difflib.SequenceMatcher(None, lines_a, lines_b)
++        matcher = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
+         common_blocks: list[str] = []
+         unique_to_a: list[str] = []
+         unique_to_b: list[str] = []
+diff --git a/src/document_intelligence_mcp/domain/duplicates.py b/src/document_intelligence_mcp/domain/duplicates.py
+index d519680..673fd8b 100644
+--- a/src/document_intelligence_mcp/domain/duplicates.py
++++ b/src/document_intelligence_mcp/domain/duplicates.py
+@@ -15,6 +15,7 @@ from typing import Literal
+ 
+ from document_intelligence_mcp.domain.dedup import (
+     default_duplicate_detector,
++    get_shingles,
+     tokenize_words,
+ )
+ 
+@@ -27,6 +28,11 @@ MAX_COMPARISON_CHARS = 6000
+ MAX_COMPARISON_TOKENS = 1200
+ MAX_SEMANTIC_QUERY_CHARS = 1500
+ 
++# composite = 0.40 * minhash + 0.30 * token_sort + 0.30 * token_levenshtein, and the last two are
++# at most 1. Below this MinHash estimate a pair cannot reach NEAR_THRESHOLD, so the slow
++# token comparisons are skipped. The small margin guards float rounding at the boundary.
++MIN_MINHASH_FOR_NEAR = (NEAR_THRESHOLD - 0.60) / 0.40 - 1e-6
++
+ MatchType = Literal[
+     "EXACT_HASH",
+     "MINHASH_JACCARD",
+@@ -75,6 +81,14 @@ def compare_near_duplicate(
+     if not usable_comparison_text(candidate):
+         raise ValueError("Candidate text outside comparison limits")
+ 
++    detector = default_duplicate_detector
++    engine = detector.minhash_engine
++    signatures = [
++        engine.compute_signature(get_shingles(text, k=detector.k_shingle)) for text in (source, candidate)
++    ]
++    if engine.estimate_jaccard(*signatures) < MIN_MINHASH_FOR_NEAR:
++        return None
++
+     report = default_duplicate_detector.compare_documents(
+         text_a=source,
+         text_b=candidate,
+diff --git a/src/document_intelligence_mcp/infrastructure/postgres/archive.py b/src/document_intelligence_mcp/infrastructure/postgres/archive.py
+index d316aa9..83ca0c7 100644
+--- a/src/document_intelligence_mcp/infrastructure/postgres/archive.py
++++ b/src/document_intelligence_mcp/infrastructure/postgres/archive.py
+@@ -29,103 +29,88 @@ class PostgresArchive:
+             rows = await con.fetch(sql, scope.clearance_levels, scope.target_doc_ids, *args)
+         return [dict(r) for r in rows]
+ 
+-    # retrieve the source document
+-    async def duplicate_input(
+-        self,
+-        scope: AccessScope,
+-    ) -> Row | None:
++    # Duplicate checks. The token carries no targets, so `$2::int[] IS NULL` must hold.
++    # The source and every candidate pass the same clearance predicate.
++    async def duplicate_input(self, scope: AccessScope) -> Row | None:
++        """Source version under review, with a 6,001-character prefix to detect oversize text."""
+         rows = await self._fetch(
+             scope,
+             """
+-            SELECT
+-                v.document_id,
+-                v.document_version_id,
+-                v.has_checksum,
+-                left(v.full_text, 6001) AS full_text
++            SELECT v.document_id, v.document_version_id, v.title, v.file_name, v.has_checksum,
++                   left(v.full_text, 6001) AS full_text
+             FROM mcp_contract.v1_duplicate_inputs v
+             WHERE """
+             + _SCOPE
+             + """
++              AND $2::int[] IS NULL
+               AND v.document_version_id = $3
+             LIMIT 1
+             """,
+             scope.archive_version_id,
+         )
+-
+         return rows[0] if rows else None
+ 
+-    # will do exact duplicate detection
+-    # Finds other authorized documents with the same stored file checksum.
+-    async def exact_duplicates(
+-        self,
+-        scope: AccessScope,
+-        limit: int,
+-    ) -> list[Row]:
++    async def exact_duplicates(self, scope: AccessScope, limit: int) -> list[Row]:
++        """Other authorized documents whose stored file has the same checksum, newest version first."""
+         return await self._fetch(
+             scope,
+             """
+             SELECT DISTINCT ON (p.candidate_document_id)
+                 p.candidate_document_id AS document_id,
+                 p.candidate_version_id AS document_version_id,
+-                p.title,
+-                p.file_name
+-
++                p.title, p.file_name
+             FROM mcp_contract.v1_exact_duplicate_pairs p
+-
+             WHERE p.source_version_id = $3
+-
++              AND p.candidate_document_id <> p.source_document_id
+               AND p.source_clearance = ANY($1::text[])
+-
+               AND p.candidate_clearance = ANY($1::text[])
+-
+               AND $2::int[] IS NULL
+-
+-            ORDER BY
+-                p.candidate_document_id,
+-                p.candidate_version_id DESC
+-
++            ORDER BY p.candidate_document_id, p.candidate_version_id DESC
+             LIMIT $4
+             """,
+             scope.archive_version_id,
+             limit,
+         )
+ 
+-    # this uses vector databases
+-    async def near_candidates(
+-        self,
+-        scope: AccessScope,
+-        limit: int,
+-    ) -> list[Row]:
++    async def semantic_candidates(self, scope: AccessScope, vector: list[float], limit: int) -> list[Row]:
++        """Nearest current documents by chunk embedding, excluding the source document.
++
++        The inner ORDER BY ... LIMIT can use the pgvector index. Grouping happens afterwards,
++        so a document with many close chunks still counts once.
++        """
+         return await self._fetch(
+             scope,
+             """
+-            SELECT
+-                candidate.document_id,
+-                candidate.document_version_id,
+-                candidate.title,
+-                candidate.file_name,
+-                left(candidate.full_text, 6001) AS full_text
+-
+-            FROM mcp_contract.v1_duplicate_inputs source
+-
+-            JOIN mcp_contract.v1_duplicate_inputs candidate
+-              ON candidate.document_id <> source.document_id
+-
+-            WHERE source.document_version_id = $3
+-
+-              AND source.clearance_level = ANY($1::text[])
+-
+-              AND candidate.clearance_level = ANY($1::text[])
+-
+-              AND candidate.is_current
+-
+-              AND $2::int[] IS NULL
+-
+-            ORDER BY candidate.document_version_id DESC
+-
+-            LIMIT $4
++            WITH source AS (
++                SELECT s.document_id FROM mcp_contract.v1_duplicate_inputs s
++                WHERE s.document_version_id = $3 AND s.clearance_level = ANY($1::text[])
++            ), nearest AS (
++                SELECT c.document_version_id,
++                       c.embedding OPERATOR(public.<=>) $4::public.vector AS distance
++                FROM mcp_contract.v1_chunk_embeddings c
++                JOIN mcp_contract.v1_document_versions v USING (document_version_id)
++                WHERE """
++            + _SCOPE
++            + """
++                  AND $2::int[] IS NULL
++                  AND v.is_current
++                  AND v.document_id <> (SELECT document_id FROM source)
++                ORDER BY distance
++                LIMIT $5 * 10
++            ), ranked AS (
++                SELECT document_version_id, min(distance) AS distance
++                FROM nearest GROUP BY document_version_id
++                ORDER BY distance LIMIT $5
++            )
++            SELECT d.document_id, d.document_version_id, d.title, d.file_name, r.distance,
++                   left(d.full_text, 6001) AS full_text
++            FROM ranked r
++            JOIN mcp_contract.v1_duplicate_inputs d USING (document_version_id)
++            WHERE d.clearance_level = ANY($1::text[])
++            ORDER BY r.distance, d.document_version_id
+             """,
+             scope.archive_version_id,
++            vector,
+             limit,
+         )
+ 
+diff --git a/src/document_intelligence_mcp/infrastructure/postgres/pool.py b/src/document_intelligence_mcp/infrastructure/postgres/pool.py
+index 3d67c08..141cd0f 100644
+--- a/src/document_intelligence_mcp/infrastructure/postgres/pool.py
++++ b/src/document_intelligence_mcp/infrastructure/postgres/pool.py
+@@ -11,7 +11,7 @@ import asyncpg
+ from asyncpg.pool import PoolAcquireContext
+ from pgvector.asyncpg import register_vector
+ 
+-from document_intelligence_mcp.config import Settings
++from document_intelligence_mcp.config import EMBEDDING_DOMAINS, Settings
+ from document_intelligence_mcp.infrastructure.postgres.contract import ContractError, verify_contract
+ 
+ 
+@@ -30,13 +30,17 @@ async def open_database(settings: Settings) -> AsyncIterator[Database]:
+     if not settings.database_url:
+         raise ContractError("Missing DIMCP_DATABASE_URL")
+     timeout = settings.database_timeout_seconds
+-    uses_embeddings = bool({"retrieval", "duplicates"}.intersection(settings.enabled_domains))
+-
++    uses_embeddings = not EMBEDDING_DOMAINS.isdisjoint(settings.enabled_domains)
+     expected = settings.embedding_model if uses_embeddings else None
+ 
+     async def initialize(connection: asyncpg.Connection[asyncpg.Record]) -> None:
+         # Runs for every physical connection, including replacements after a disconnect.
+-        await verify_contract(connection, expected, archive_pages="archive_pages" in settings.enabled_domains)
++        await verify_contract(
++            connection,
++            expected,
++            archive_pages="archive_pages" in settings.enabled_domains,
++            duplicates="duplicates" in settings.enabled_domains,
++        )
+         if expected is not None:
+             await register_vector(connection, schema="public")
+ 
+diff --git a/src/document_intelligence_mcp/lifespan.py b/src/document_intelligence_mcp/lifespan.py
+index 1d0f249..358ed73 100644
+--- a/src/document_intelligence_mcp/lifespan.py
++++ b/src/document_intelligence_mcp/lifespan.py
+@@ -10,11 +10,13 @@ from dataclasses import replace
+ import httpx
+ from mcp.server.mcpserver import MCPServer
+ 
++from document_intelligence_mcp.config import EMBEDDING_DOMAINS
+ from document_intelligence_mcp.container import AppContainer
+ from document_intelligence_mcp.infrastructure.models import Inference
+ from document_intelligence_mcp.infrastructure.postgres.archive import PostgresArchive
+ from document_intelligence_mcp.infrastructure.postgres.pool import open_database
+ from document_intelligence_mcp.services.documents import Documents
++from document_intelligence_mcp.services.duplicates import Duplicates
+ from document_intelligence_mcp.services.retrieval import Retrieval
+ 
+ logger = logging.getLogger(__name__)
+@@ -46,14 +48,18 @@ def make_lifespan(container: AppContainer) -> Lifespan:
+                     settings = container.settings
+                     if {"documents", "archive_pages"}.intersection(settings.enabled_domains):
+                         active = replace(active, documents=Documents(archive))
+-                    if "retrieval" in settings.enabled_domains:
++                    inference = None
++                    if not EMBEDDING_DOMAINS.isdisjoint(settings.enabled_domains):
+                         http = await resources.enter_async_context(
+                             httpx.AsyncClient(timeout=20, trust_env=False)
+                         )
++                        inference = Inference(settings, http)
++                    if inference is not None and "retrieval" in settings.enabled_domains:
+                         active = replace(
+-                            active,
+-                            retrieval=Retrieval(archive, Inference(settings, http), settings.candidate_pool),
++                            active, retrieval=Retrieval(archive, inference, settings.candidate_pool)
+                         )
++                    if "duplicates" in settings.enabled_domains:
++                        active = replace(active, duplicates=Duplicates(archive, inference))
+             container.readiness.ready = True
+             container.readiness.reason = "ready"
+             logger.info("server ready", extra={"enabled_domains": container.settings.enabled_domains})
+diff --git a/src/document_intelligence_mcp/mcp_api/registry.py b/src/document_intelligence_mcp/mcp_api/registry.py
+index fa0ae6f..f2112eb 100644
+--- a/src/document_intelligence_mcp/mcp_api/registry.py
++++ b/src/document_intelligence_mcp/mcp_api/registry.py
+@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
+ from mcp.server.mcpserver import MCPServer
+ 
+ from document_intelligence_mcp.config import DATABASE_DOMAINS
+-from document_intelligence_mcp.mcp_api.tools import documents, retrieval, system
++from document_intelligence_mcp.mcp_api.tools import documents, duplicates, retrieval, system
+ 
+ Registrar = Callable[[MCPServer], None]
+ 
+@@ -16,6 +16,7 @@ DOMAINS: dict[str, Registrar] = {
+     "documents": documents.register,
+     "archive_pages": documents.register_pages,
+     "retrieval": retrieval.register,
++    "duplicates": duplicates.register,
+ }
+ 
+ 
+diff --git a/src/document_intelligence_mcp/mcp_api/tools/archive.py b/src/document_intelligence_mcp/mcp_api/tools/archive.py
+index 57577c3..3a35fe6 100644
+--- a/src/document_intelligence_mcp/mcp_api/tools/archive.py
++++ b/src/document_intelligence_mcp/mcp_api/tools/archive.py
+@@ -6,6 +6,8 @@ from typing import Annotated, Any
+ from mcp.server.mcpserver import Context
+ from mcp.types import CallToolResult, TextContent, ToolAnnotations
+ 
++from document_intelligence_mcp.container import AppContainer
++from document_intelligence_mcp.domain.access import AccessScope
+ from document_intelligence_mcp.domain.render import SEARCH_UNAVAILABLE_MESSAGE
+ from document_intelligence_mcp.mcp_api.context import get_container
+ from document_intelligence_mcp.schemas.archive import ArchiveOutput
+@@ -15,27 +17,40 @@ ArchiveResult = Annotated[CallToolResult, ArchiveOutput]
+ READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
+ 
+ 
+-def failure(message: str) -> CallToolResult:
++def failure(message: str, structured: dict[str, Any] | None = None) -> CallToolResult:
+     return CallToolResult(
+         content=[TextContent(type="text", text=message)],
+         is_error=True,
+-        structured_content={"results": [], "sources": []},
++        structured_content={"results": [], "sources": []} if structured is None else structured,
+     )
+ 
+ 
+-async def invoke(ctx: Context, domain: str, operation: str, **kwargs: Any) -> CallToolResult:
++def authorize(
++    ctx: Context, operation: str, kwargs: dict[str, Any]
++) -> tuple[AppContainer, AccessScope] | None:
++    """Reject unexpected arguments, then verify the per-call token for this server-chosen operation."""
+     container = get_container(ctx)
+     raw = (ctx.request_context.params or {}).get("arguments") or {}
+     if not isinstance(raw, dict) or raw.keys() - kwargs.keys():
+-        return failure("Invalid tool arguments.")
++        return None
+     if not container.verifier or not ctx.headers:
+-        return failure("Access denied.")
++        return None
+     try:
+         scope = container.verifier.verify(
+-            ctx.headers.get("authorization", ""), archive_pages=operation == "read_pages"
++            ctx.headers.get("authorization", ""),
++            archive_pages=operation == "read_pages",
++            duplicates=operation == "find_duplicates",
+         )
+     except Exception:
++        return None
++    return container, scope
++
++
++async def invoke(ctx: Context, domain: str, operation: str, **kwargs: Any) -> CallToolResult:
++    authorized = authorize(ctx, operation, kwargs)
++    if authorized is None:
+         return failure("Access denied.")
++    container, scope = authorized
+     service = container.documents if domain == "documents" else container.retrieval
+     try:
+         # The handler supplies the operation as a constant, never from tool arguments.
+diff --git a/src/document_intelligence_mcp/mcp_api/tools/duplicates.py b/src/document_intelligence_mcp/mcp_api/tools/duplicates.py
+new file mode 100644
+index 0000000..4bc8787
+--- /dev/null
++++ b/src/document_intelligence_mcp/mcp_api/tools/duplicates.py
+@@ -0,0 +1,44 @@
++import logging
++from typing import Annotated
++
++from mcp.server.mcpserver import Context, MCPServer
++from mcp.types import CallToolResult, TextContent
++
++from document_intelligence_mcp.mcp_api.tools.archive import READ_ONLY, authorize, failure
++from document_intelligence_mcp.schemas.duplicates import DuplicateReport
++from document_intelligence_mcp.services.duplicates import NOT_AVAILABLE, DuplicateSourceUnavailable
++
++logger = logging.getLogger(__name__)
++DuplicateResult = Annotated[CallToolResult, DuplicateReport]
++
++
++def register(server: MCPServer) -> None:
++    @server.tool(
++        name="find_duplicates",
++        description=(
++            "Check the signed archive version for duplicates among documents the caller may access: "
++            "identical stored files, near-identical text and very similar meaning. Takes no arguments. "
++            "skipped_checks lists any check that could not run, so an empty match list is not proof "
++            "of uniqueness when it is non-empty."
++        ),
++        annotations=READ_ONLY,
++    )
++    async def find_duplicates(ctx: Context) -> DuplicateResult:
++        authorized = authorize(ctx, "find_duplicates", {})
++        if authorized is None:
++            return failure("Access denied.", {})
++        container, scope = authorized
++        if container.duplicates is None:
++            return failure("Duplicate service temporarily unavailable.", {})
++        try:
++            text, report = await container.duplicates.find_duplicates(scope)
++            output = DuplicateReport.model_validate(report)
++        except DuplicateSourceUnavailable:
++            # Missing and unauthorized sources give the same answer.
++            return failure(NOT_AVAILABLE, {})
++        except Exception as exc:
++            logger.warning("Duplicate check failed (%s)", type(exc).__name__)
++            return failure("Duplicate service temporarily unavailable.", {})
++        return CallToolResult(
++            content=[TextContent(type="text", text=text)], structured_content=output.model_dump(mode="json")
++        )
+diff --git a/src/document_intelligence_mcp/services/duplicates.py b/src/document_intelligence_mcp/services/duplicates.py
+new file mode 100644
+index 0000000..5dedcc8
+--- /dev/null
++++ b/src/document_intelligence_mcp/services/duplicates.py
+@@ -0,0 +1,141 @@
++"""Duplicate checks for one signed source version against the authorized archive.
++
++Order: exact checksum, then near-duplicate text on the semantic candidate pool, then semantic
++similarity. A failed or impossible check is reported in ``skipped_checks`` and never hidden.
++"""
++
++import asyncio
++import logging
++from dataclasses import asdict, dataclass
++
++from document_intelligence_mcp.domain.access import AccessScope
++from document_intelligence_mcp.domain.duplicates import (
++    MAX_MATCHES,
++    MAX_NEAR_CANDIDATES,
++    MAX_SEMANTIC_QUERY_CHARS,
++    SEMANTIC_THRESHOLD,
++    DuplicateMatch,
++    MatchType,
++    compare_near_duplicate,
++    cosine_similarity,
++    merge_matches,
++    usable_comparison_text,
++)
++from document_intelligence_mcp.domain.ports import DuplicateArchive, Models, Row
++
++logger = logging.getLogger(__name__)
++
++NOT_AVAILABLE = "This document is not available for duplicate checks."
++
++
++class DuplicateSourceUnavailable(LookupError):
++    """Missing and unauthorized sources look identical to the caller."""
++
++
++def _match(row: Row, match_type: MatchType, similarity: float, reason: str) -> DuplicateMatch:
++    return DuplicateMatch(
++        document_id=row["document_id"],
++        document_version_id=row["document_version_id"],
++        title=row["title"] or "",
++        file_name=row["file_name"] or "",
++        match_type=match_type,
++        similarity=round(similarity, 4),
++        reason=reason,
++    )
++
++
++def _near_matches(source: str, candidates: list[Row]) -> tuple[list[DuplicateMatch], bool]:
++    """CPU-bound. Returns matches and whether any candidate could not be compared."""
++    matches: list[DuplicateMatch] = []
++    partial = False
++    for row in candidates:
++        text = row.get("full_text") or ""
++        if not usable_comparison_text(text):
++            partial = True
++            continue
++        found = compare_near_duplicate(source, text)
++        if found:
++            kind, score = found
++            matches.append(_match(row, kind, score, "Near-identical text after normalization"))
++    return matches, partial
++
++
++def render(report: Row) -> str:
++    lines = [
++        f"Duplicate check for document {report['document_id']} (version {report['document_version_id']})."
++    ]
++    if report["matches"]:
++        for m in report["matches"]:
++            label = m["title"] or m["file_name"] or f"Document #{m['document_id']}"
++            lines.append(
++                f"- {label} (ID: {m['document_id']}, version {m['document_version_id']}): "
++                f"{m['match_type']}, similarity {m['similarity']:.2f}. {m['reason']}"
++            )
++    else:
++        lines.append("No duplicates found among documents you may access.")
++    if report["skipped_checks"]:
++        lines.append(f"Checks not completed: {', '.join(report['skipped_checks'])}.")
++    return "\n".join(lines)
++
++
++@dataclass
++class Duplicates:
++    archive: DuplicateArchive
++    models: Models | None
++
++    async def find_duplicates(self, scope: AccessScope) -> tuple[str, Row]:
++        if scope.archive_version_id is None or scope.target_doc_ids is not None:
++            raise ValueError("Missing duplicate source")
++        source = await self.archive.duplicate_input(scope)
++        if not source:
++            raise DuplicateSourceUnavailable
++        if source["document_version_id"] != scope.archive_version_id:
++            raise ValueError("Unexpected duplicate source")
++
++        text = source.get("full_text") or ""
++        skipped: list[str] = []
++        matches: list[DuplicateMatch] = []
++
++        if source["has_checksum"]:
++            for row in await self.archive.exact_duplicates(scope, MAX_MATCHES + 1):
++                matches.append(_match(row, "EXACT_HASH", 1.0, "Identical stored file checksum"))
++        else:
++            skipped.append("exact")
++
++        candidates: list[Row] = []
++        if self.models is None or not text.strip():
++            skipped.append("semantic")
++        else:
++            try:
++                vector = await self.models.embed(text[:MAX_SEMANTIC_QUERY_CHARS])
++                candidates = await self.archive.semantic_candidates(scope, vector, MAX_NEAR_CANDIDATES)
++            except Exception as exc:
++                # Degrade like hybrid search: report the gap, keep the exact results.
++                logger.warning("Semantic duplicate check unavailable (%s)", type(exc).__name__)
++                skipped.append("semantic")
++            else:
++                for row in candidates:
++                    similarity = cosine_similarity(float(row["distance"]))
++                    if similarity >= SEMANTIC_THRESHOLD:
++                        matches.append(_match(row, "SEMANTIC_SIMILARITY", similarity, "Very similar meaning"))
++
++        if not usable_comparison_text(text) or "semantic" in skipped:
++            skipped.append("near")
++        else:
++            near, partial = await asyncio.to_thread(_near_matches, text, candidates)
++            matches.extend(near)
++            if partial or len(candidates) >= MAX_NEAR_CANDIDATES:
++                skipped.append("near_coverage")
++
++        merged = [m for m in merge_matches(matches) if m.document_id != source["document_id"]]
++        if len(merged) > MAX_MATCHES:
++            merged = merged[:MAX_MATCHES]
++            skipped.append("result_limit")
++
++        report: Row = {
++            "document_id": source["document_id"],
++            "document_version_id": source["document_version_id"],
++            "matches": [asdict(m) for m in merged],
++            "skipped_checks": skipped,
++        }
++        return render(report), report
+diff --git a/tests/contract/snapshots/tools.json b/tests/contract/snapshots/tools.json
+index 2d7a182..cc04a70 100644
+--- a/tests/contract/snapshots/tools.json
++++ b/tests/contract/snapshots/tools.json
+@@ -551,6 +551,109 @@
+       "type": "object"
+     }
+   },
++  {
++    "annotations": {
++      "idempotentHint": true,
++      "openWorldHint": false,
++      "readOnlyHint": true
++    },
++    "description": "Check the signed archive version for duplicates among documents the caller may access: identical stored files, near-identical text and very similar meaning. Takes no arguments. skipped_checks lists any check that could not run, so an empty match list is not proof of uniqueness when it is non-empty.",
++    "inputSchema": {
++      "properties": {},
++      "type": "object"
++    },
++    "name": "find_duplicates",
++    "outputSchema": {
++      "$defs": {
++        "DuplicateResult": {
++          "additionalProperties": false,
++          "properties": {
++            "document_id": {
++              "exclusiveMinimum": 0,
++              "type": "integer"
++            },
++            "document_version_id": {
++              "exclusiveMinimum": 0,
++              "type": "integer"
++            },
++            "file_name": {
++              "type": "string"
++            },
++            "match_type": {
++              "enum": [
++                "EXACT_HASH",
++                "MINHASH_JACCARD",
++                "TOKEN_DISTANCE",
++                "SEMANTIC_SIMILARITY"
++              ],
++              "type": "string"
++            },
++            "reason": {
++              "type": "string"
++            },
++            "similarity": {
++              "maximum": 1.0,
++              "minimum": 0.0,
++              "type": "number"
++            },
++            "title": {
++              "type": "string"
++            }
++          },
++          "required": [
++            "document_id",
++            "document_version_id",
++            "title",
++            "file_name",
++            "match_type",
++            "similarity",
++            "reason"
++          ],
++          "title": "DuplicateResult",
++          "type": "object"
++        }
++      },
++      "additionalProperties": false,
++      "properties": {
++        "document_id": {
++          "exclusiveMinimum": 0,
++          "type": "integer"
++        },
++        "document_version_id": {
++          "exclusiveMinimum": 0,
++          "type": "integer"
++        },
++        "matches": {
++          "items": {
++            "$ref": "#/$defs/DuplicateResult"
++          },
++          "maxItems": 10,
++          "type": "array"
++        },
++        "skipped_checks": {
++          "items": {
++            "enum": [
++              "exact",
++              "near",
++              "semantic",
++              "near_coverage",
++              "result_limit"
++            ],
++            "type": "string"
++          },
++          "type": "array"
++        }
++      },
++      "required": [
++        "document_id",
++        "document_version_id",
++        "matches",
++        "skipped_checks"
++      ],
++      "title": "DuplicateReport",
++      "type": "object"
++    }
++  },
+   {
+     "annotations": {
+       "idempotentHint": true,
+diff --git a/tests/contract/test_tools_contract.py b/tests/contract/test_tools_contract.py
+index 9d1c5dd..ceacea0 100644
+--- a/tests/contract/test_tools_contract.py
++++ b/tests/contract/test_tools_contract.py
+@@ -36,7 +36,7 @@ def _normalise(tools: list[Any]) -> list[dict[str, Any]]:
+ 
+ async def test_tool_list_matches_snapshot(server: MCPServer[AppContainer]) -> None:
+     # Inspect the full published contract without credentials or opening a database.
+-    register_domains(server, ["documents", "retrieval", "archive_pages"], protected=True)
++    register_domains(server, ["documents", "retrieval", "archive_pages", "duplicates"], protected=True)
+     async with Client(server) as client:
+         actual = _normalise((await client.list_tools()).tools)
+ 
+diff --git a/tests/integration/test_http_duplicates.py b/tests/integration/test_http_duplicates.py
+new file mode 100644
+index 0000000..7284e0b
+--- /dev/null
++++ b/tests/integration/test_http_duplicates.py
+@@ -0,0 +1,160 @@
++"""find_duplicates over the real stateless transport with synthetic tokens and a fake archive."""
++
++import time
++from contextlib import asynccontextmanager
++from unittest.mock import AsyncMock
++
++import jwt
++import pytest
++from cryptography.hazmat.primitives import serialization
++from cryptography.hazmat.primitives.asymmetric import rsa
++from starlette.testclient import TestClient
++
++from document_intelligence_mcp import lifespan
++from document_intelligence_mcp.app import create_server, http_options
++from document_intelligence_mcp.config import EmbeddingModel
++from document_intelligence_mcp.domain.access import AccessScope
++from tests.integration.test_http_health import MCP_HEADERS
++
++pytestmark = pytest.mark.integration
++
++MODEL = EmbeddingModel(
++    collection_name="sample",
++    provider="ollama",
++    model_id="fixture",
++    model_revision="r1",
++    embedding_dimension=2,
++    normalization="unit",
++    query_prefix="",
++    document_prefix="",
++    distance_metric="cosine",
++)
++CLAIMS = dict(scope="archive:duplicates", archive_version_id=42)
++SOURCE = dict(
++    document_id=10,
++    document_version_id=42,
++    title="Memo",
++    file_name="memo.pdf",
++    has_checksum=True,
++    full_text="abc",
++)
++
++
++@pytest.fixture(scope="module")
++def signer():
++    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
++
++
++@pytest.fixture
++def archive():
++    db = AsyncMock()
++    db.duplicate_input.return_value = SOURCE
++    db.exact_duplicates.return_value = [
++        dict(document_id=11, document_version_id=110, title="Copy", file_name="copy.pdf")
++    ]
++    db.semantic_candidates.return_value = []
++    return db
++
++
++@pytest.fixture
++def call(make_settings, signer, archive, tmp_path, monkeypatch):
++    key = tmp_path / "public.pem"
++    key.write_bytes(
++        signer.public_key().public_bytes(
++            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
++        )
++    )
++    settings = make_settings(
++        transport="http",
++        http_json_response=True,
++        enabled_domains=["documents", "duplicates"],
++        database_url="postgresql://localhost/test",
++        embedding_model=MODEL,
++        jwt_public_key_file=str(key),
++    )
++    models = AsyncMock()
++    models.embed.return_value = [0.1, 0.2]
++
++    @asynccontextmanager
++    async def fake_database(_):
++        yield object()
++
++    monkeypatch.setattr(lifespan, "open_database", fake_database)
++    monkeypatch.setattr(lifespan, "PostgresArchive", lambda _: archive)
++    monkeypatch.setattr(lifespan, "Inference", lambda *_: models)
++    app = create_server(settings).streamable_http_app(**http_options(settings))
++    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
++
++        def invoke(*, name="find_duplicates", arguments=None, **claims):
++            now = int(time.time())
++            payload = (
++                dict(iss="ids", aud="docintel-mcp", sub="uploader", iat=now, exp=now + 300)
++                | dict(clearance_levels=["internal"])
++                | claims
++            )
++            payload = {k: v for k, v in payload.items() if v is not None}
++            token = jwt.encode(payload, signer, algorithm="RS256")
++            response = client.post(
++                "/mcp",
++                headers={**MCP_HEADERS, "Authorization": f"Bearer {token}"},
++                json={
++                    "jsonrpc": "2.0",
++                    "id": 1,
++                    "method": "tools/call",
++                    "params": {"name": name, "arguments": arguments or {}},
++                },
++            )
++            assert response.status_code == 200, response.text
++            return response.json()["result"]
++
++        yield invoke
++
++
++def test_signed_version_is_checked(call, archive):
++    result = call(**CLAIMS)
++    assert not result["isError"], result
++    archive.duplicate_input.assert_awaited_once_with(AccessScope("uploader", ("internal",), None, 42))
++    data = result["structuredContent"]
++    assert data["document_version_id"] == 42
++    assert [m["match_type"] for m in data["matches"]] == ["EXACT_HASH"]
++
++
++@pytest.mark.parametrize(
++    "change",
++    [
++        {"scope": "documents:read"},
++        {"scope": "archive:duplicates documents:read"},
++        {"scope": "archive:pages"},
++        {"archive_version_id": None},
++        {"archive_version_id": 0},
++        {"target_doc_ids": [10]},
++        {"target_doc_ids": []},
++        {"exp": 4102444800},
++    ],
++)
++def test_invalid_duplicate_token(call, archive, change):
++    assert call(**(CLAIMS | change))["isError"]
++    archive.duplicate_input.assert_not_awaited()
++
++
++def test_tool_takes_no_arguments(call, archive):
++    assert call(arguments={"archive_version_id": 7}, **CLAIMS)["isError"]
++    archive.duplicate_input.assert_not_awaited()
++
++
++def test_duplicate_token_cannot_read_documents(call, archive):
++    result = call(
++        name="fetch_parent_context", arguments={"document_version_id": 1, "parent_chunk_id": "P1"}, **CLAIMS
++    )
++    assert result["isError"]
++    archive.parent.assert_not_awaited()
++
++
++def test_missing_and_failed_sources(call, archive):
++    archive.duplicate_input.return_value = None
++    missing = call(**CLAIMS)
++    assert missing["isError"] and "not available" in missing["content"][0]["text"]
++    archive.duplicate_input.side_effect = ConnectionError("secret dsn")
++    failed = call(**CLAIMS)
++    assert failed["isError"] and "secret dsn" not in str(failed)
++    assert failed["content"][0]["text"] != missing["content"][0]["text"]
+diff --git a/tests/unit/test_database.py b/tests/unit/test_database.py
+index aaabf2b..b8fc0bc 100644
+--- a/tests/unit/test_database.py
++++ b/tests/unit/test_database.py
+@@ -12,6 +12,7 @@ from document_intelligence_mcp.config import EmbeddingModel, Settings, load_sett
+ from document_intelligence_mcp.container import AppContainer
+ from document_intelligence_mcp.infrastructure.postgres.contract import (
+     DOCUMENT_VIEWS,
++    DUPLICATE_VIEWS,
+     RETRIEVAL_VIEWS,
+     ContractError,
+     verify_contract,
+@@ -169,3 +170,22 @@ async def test_page_view_required_only_when_enabled() -> None:
+         for column in ("document_version_id", "page_number", "page_count", "content")
+     )
+     await verify_contract(connection, None, archive_pages=True)
++
++
++@pytest.mark.anyio
++async def test_duplicate_views_required_only_when_enabled() -> None:
++    connection = _connection()
++    await verify_contract(connection, None)
++    with pytest.raises(ContractError, match="v1_duplicate_inputs"):
++        await verify_contract(connection, None, duplicates=True)
++    connection.fetch.return_value.extend(
++        (name, *field.split(":")) for name, fields in DUPLICATE_VIEWS.items() for field in fields.split()
++    )
++    await verify_contract(connection, None, duplicates=True)
++    # The reader check allows every view this release knows, enabled or not.
++    assert set(DUPLICATE_VIEWS) <= set(connection.fetchval.await_args.args[1])
++
++
++def test_duplicates_require_embedding_model(make_settings: SettingsFactory) -> None:
++    with pytest.raises(ValidationError, match="DIMCP_EMBEDDING_MODEL"):
++        make_settings(enabled_domains=["duplicates"], database_url=URL)
+diff --git a/tests/unit/test_duplicates.py b/tests/unit/test_duplicates.py
+new file mode 100644
+index 0000000..33d6920
+--- /dev/null
++++ b/tests/unit/test_duplicates.py
+@@ -0,0 +1,160 @@
++from unittest.mock import AsyncMock
++
++import pytest
++
++from document_intelligence_mcp.domain.access import AccessScope
++from document_intelligence_mcp.domain.dedup import (
++    calculate_normalized_content_hash,
++    default_duplicate_detector,
++)
++from document_intelligence_mcp.domain.duplicates import (
++    DuplicateMatch,
++    compare_near_duplicate,
++    cosine_similarity,
++    merge_matches,
++    usable_comparison_text,
++)
++from document_intelligence_mcp.schemas.duplicates import DuplicateReport
++from document_intelligence_mcp.services.duplicates import Duplicates, DuplicateSourceUnavailable
++
++SCOPE = AccessScope("uploader", ("internal",), None, 42)
++TEXT = " ".join(f"word{i}" for i in range(200))
++SOURCE = dict(
++    document_id=10,
++    document_version_id=42,
++    title="Memo",
++    file_name="memo.pdf",
++    has_checksum=True,
++    full_text=TEXT,
++)
++
++
++def candidate(document_id: int, *, distance: float = 0.5, full_text: str = "unrelated text") -> dict:
++    return dict(
++        document_id=document_id,
++        document_version_id=document_id * 10,
++        title=f"Doc {document_id}",
++        file_name=f"{document_id}.pdf",
++        distance=distance,
++        full_text=full_text,
++    )
++
++
++def make(models: object | None = "default") -> tuple[Duplicates, AsyncMock]:
++    archive = AsyncMock()
++    archive.duplicate_input.return_value = SOURCE
++    archive.exact_duplicates.return_value = []
++    archive.semantic_candidates.return_value = []
++    if models == "default":
++        models = AsyncMock()
++        models.embed.return_value = [0.1, 0.2]
++    return Duplicates(archive, models), archive  # type: ignore[arg-type]
++
++
++def test_normalization_and_exact_text():
++    assert calculate_normalized_content_hash("A  b\n") == calculate_normalized_content_hash("a b")
++    report = default_duplicate_detector.compare_documents("Same text", "same   TEXT")
++    assert report.duplicate_category == "EXACT_HASH"
++
++
++def test_long_near_identical_text_scores_high():
++    # Regression: difflib autojunk used to score this pair 0.0 on joined strings.
++    edited = TEXT.replace("word5 ", "changed ")
++    report = default_duplicate_detector.compare_documents(TEXT, edited)
++    assert report.token_sort_ratio > 0.99
++    assert report.token_set_ratio > 0.99
++    assert compare_near_duplicate(TEXT, edited) == ("MINHASH_JACCARD", report.composite_similarity_score)
++    assert compare_near_duplicate(TEXT, "completely different words here") is None
++
++
++def test_comparison_limits_and_distance():
++    assert usable_comparison_text("short text")
++    assert not usable_comparison_text("")
++    assert not usable_comparison_text("x" * 6001)
++    assert cosine_similarity(0.05) == pytest.approx(0.95)
++    with pytest.raises(ValueError):
++        cosine_similarity(float("nan"))
++    with pytest.raises(ValueError):
++        compare_near_duplicate("x" * 6001, "y")
++
++
++def test_merge_keeps_strongest_evidence_per_document():
++    def m(doc: int, kind: str, sim: float) -> DuplicateMatch:
++        return DuplicateMatch(doc, doc, "", "", kind, sim, "")  # type: ignore[arg-type]
++
++    merged = merge_matches(
++        [m(1, "SEMANTIC_SIMILARITY", 0.99), m(1, "EXACT_HASH", 1.0), m(2, "TOKEN_DISTANCE", 0.9)]
++    )
++    assert [(x.document_id, x.match_type) for x in merged] == [(1, "EXACT_HASH"), (2, "TOKEN_DISTANCE")]
++
++
++@pytest.mark.anyio
++async def test_all_checks_merge_into_valid_report():
++    service, archive = make()
++    archive.exact_duplicates.return_value = [candidate(11)]
++    edited = TEXT.replace("word5 ", "changed ")
++    archive.semantic_candidates.return_value = [
++        candidate(11, distance=0.01),
++        candidate(12, distance=0.30, full_text=edited),
++        candidate(13, distance=0.05),
++        candidate(14, distance=0.60),
++    ]
++    text, report = await service.find_duplicates(SCOPE)
++    DuplicateReport.model_validate(report)
++    kinds = {m["document_id"]: m["match_type"] for m in report["matches"]}
++    assert kinds == {11: "EXACT_HASH", 12: "MINHASH_JACCARD", 13: "SEMANTIC_SIMILARITY"}
++    assert report["skipped_checks"] == []
++    assert "Doc 11" in text and "EXACT_HASH" in text
++    assert archive.semantic_candidates.await_args.args[2] == 20
++
++
++@pytest.mark.anyio
++async def test_missing_source_and_wrong_rows():
++    service, archive = make()
++    archive.duplicate_input.return_value = None
++    with pytest.raises(DuplicateSourceUnavailable):
++        await service.find_duplicates(SCOPE)
++    archive.duplicate_input.return_value = SOURCE | {"document_version_id": 43}
++    with pytest.raises(ValueError, match="Unexpected"):
++        await service.find_duplicates(SCOPE)
++    with pytest.raises(ValueError, match="Missing"):
++        await service.find_duplicates(AccessScope("uploader", ("internal",), (10,), 42))
++
++
++@pytest.mark.anyio
++async def test_embedding_failure_is_reported_not_hidden():
++    service, archive = make()
++    service.models.embed.side_effect = ConnectionError("private")  # type: ignore[union-attr]
++    archive.exact_duplicates.return_value = [candidate(11)]
++    text, report = await service.find_duplicates(SCOPE)
++    assert [m["document_id"] for m in report["matches"]] == [11]
++    assert report["skipped_checks"] == ["semantic", "near"]
++    assert "private" not in text
++
++
++@pytest.mark.anyio
++async def test_skips_without_checksum_or_comparable_text():
++    service, archive = make()
++    archive.duplicate_input.return_value = SOURCE | {"has_checksum": False, "full_text": "x " * 3001}
++    archive.semantic_candidates.return_value = [candidate(12, full_text="y " * 4000)]
++    _, report = await service.find_duplicates(SCOPE)
++    archive.exact_duplicates.assert_not_awaited()
++    assert report["skipped_checks"] == ["exact", "near"]
++
++
++@pytest.mark.anyio
++async def test_partial_near_coverage_and_result_limit():
++    service, archive = make()
++    archive.exact_duplicates.return_value = [candidate(i) for i in range(100, 111)]
++    archive.semantic_candidates.return_value = [candidate(12, full_text="z " * 4000)]
++    _, report = await service.find_duplicates(SCOPE)
++    assert len(report["matches"]) == 10
++    assert report["skipped_checks"] == ["near_coverage", "result_limit"]
++
++
++@pytest.mark.anyio
++async def test_source_document_never_matches_itself():
++    service, archive = make()
++    archive.semantic_candidates.return_value = [candidate(10, distance=0.0)]
++    _, report = await service.find_duplicates(SCOPE)
++    assert report["matches"] == []
+-- 
+2.46.0.windows.1
+
