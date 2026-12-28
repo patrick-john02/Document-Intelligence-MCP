@@ -1,6 +1,4 @@
-"""MCP contracts for duplicate detection.
-
-"""
+"""MCP contracts for duplicate detection."""
 
 from typing import Literal
 

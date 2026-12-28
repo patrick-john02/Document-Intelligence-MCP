@@ -30,7 +30,9 @@ class TokenVerifier:
         self.key = key
         self.issuer = issuer
 
-    def verify(self, header: str, *, archive_pages: bool = False, duplicates:bool) -> AccessScope:
+    def verify(self, header: str, *, archive_pages: bool = False, duplicates: bool = False) -> AccessScope:
+        if archive_pages and duplicates:
+            raise ValueError("Conflicting operation scopes")
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise ValueError("Bearer token required")
@@ -43,7 +45,14 @@ class TokenVerifier:
             options={"require": ["exp", "iat", "sub", "iss", "aud"]},
         )
         c = Claims.model_validate(payload)
-        if archive_pages:
+        if not 0 < c.exp - c.iat <= 600:
+            raise ValueError("Invalid lifetime")
+        scopes = set(c.scope.split())
+        if duplicates:
+            # One source version, compared against the whole archive the clearance allows.
+            if c.scope != "archive:duplicates" or c.archive_version_id is None or "target_doc_ids" in payload:
+                raise ValueError("Invalid duplicate detection scope")
+        elif archive_pages:
             if (
                 c.scope != "archive:pages"
                 or c.archive_version_id is None
@@ -53,47 +62,10 @@ class TokenVerifier:
                 raise ValueError("Expected a single archive target and version")
         elif (
             "archive_version_id" in payload
-            or "archive:pages" in c.scope.split()
-            or "documents:read" not in c.scope.split()
+            or scopes & {"archive:pages", "archive:duplicates"}
+            or "documents:read" not in scopes
         ):
             raise ValueError("Invalid document scope")
-
-
-
-        if archive_pages and duplicates:
-            raise ValueError("Conflicting operation scopes")
-
-        if duplicates:
-            if (
-                c.scope != "archive:duplicates"
-                or c.archive_version_id is None
-                or "target_doc_ids" in payload
-            ):
-                raise ValueError(
-                    "Invalid duplicate detection scope"
-                )
-
-        elif archive_pages:
-            if (
-                c.scope != "archive:pages"
-                or c.archive_version_id is None
-                or not c.target_doc_ids
-                or len(c.target_doc_ids) != 1
-            ):
-                raise ValueError(
-                    "Expected a single archive target and version"
-                )
-
-        elif (
-            "archive_version_id" in payload
-            or "archive:pages" in c.scope.split()
-            or "archive:duplicates" in c.scope.split()
-            or "documents:read" not in c.scope.split()
-        ):
-            raise ValueError("Invalid document scope")
-
-
-
         if "target_doc_ids" in payload and c.target_doc_ids is None:
             raise ValueError("Invalid targets")
         if not set(c.clearance_levels) <= {"public", "internal", "confidential", "secret", "top_secret"}:
