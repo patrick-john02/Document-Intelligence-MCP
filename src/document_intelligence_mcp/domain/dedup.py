@@ -4,8 +4,9 @@ import difflib
 import hashlib
 import re
 import unicodedata
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence, Set, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -63,7 +64,7 @@ class MinHashEngine:
         self.seed = seed
         self._a, self._b = self._init_permutations()
 
-    def _init_permutations(self) -> Tuple[np.ndarray, np.ndarray]:
+    def _init_permutations(self) -> tuple[np.ndarray, np.ndarray]:
         rng = np.random.RandomState(self.seed)
         a = rng.randint(1, self.MERSENNE_PRIME, size=self.num_perm, dtype=np.int64)
         b = rng.randint(0, self.MERSENNE_PRIME, size=self.num_perm, dtype=np.int64)
@@ -91,7 +92,7 @@ class MinHashEngine:
         return float(np.mean(sig_a == sig_b))
 
     @staticmethod
-    def exact_jaccard(set_a: Set[str], set_b: Set[str]) -> float:
+    def exact_jaccard(set_a: set[str], set_b: set[str]) -> float:
         if not set_a and not set_b:
             return 1.0
         if not set_a or not set_b:

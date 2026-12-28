@@ -272,10 +272,13 @@ if app_settings.DUPLICATES_SOURCE == "mcp":
 
     version_id = _version_id()
     async with SessionLocal() as session:
-        document_id, uploader_id = (await session.execute(
-            select(DocumentVersion.document_id, DocumentVersion.uploaded_by_id)
-            .where(DocumentVersion.id == version_id)
-        )).one()
+        document_id, uploader_id = (
+            await session.execute(
+                select(DocumentVersion.document_id, DocumentVersion.uploaded_by_id).where(
+                    DocumentVersion.id == version_id
+                )
+            )
+        ).one()
     report = await archive_duplicates(document_id, version_id, uploader_id)
     return _format_duplicate_report(report)  # render in the local tool's existing output format
 ```

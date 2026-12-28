@@ -1,13 +1,14 @@
 """Pure duplicate detection rules.
 
-    This module handles:
+This module handles:
 
-    - Similarity conversion.
-    - Comparison input validation.
-    - Near-duplicate scoring.
-    - Evidence prioritization.
-    - Removal of repeated document matches.
+- Similarity conversion.
+- Comparison input validation.
+- Near-duplicate scoring.
+- Evidence prioritization.
+- Removal of repeated document matches.
 """
+
 import math
 from dataclasses import dataclass
 from typing import Literal
@@ -84,9 +85,7 @@ def compare_near_duplicate(
         return None
 
     match_type: MatchType = (
-        "MINHASH_JACCARD"
-        if report.minhash_jaccard_similarity >= NEAR_THRESHOLD
-        else "TOKEN_DISTANCE"
+        "MINHASH_JACCARD" if report.minhash_jaccard_similarity >= NEAR_THRESHOLD else "TOKEN_DISTANCE"
     )
 
     return match_type, report.composite_similarity_score

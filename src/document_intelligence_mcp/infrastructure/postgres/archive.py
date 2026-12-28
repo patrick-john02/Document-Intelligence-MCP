@@ -29,8 +29,7 @@ class PostgresArchive:
             rows = await con.fetch(sql, scope.clearance_levels, scope.target_doc_ids, *args)
         return [dict(r) for r in rows]
 
-
-    #retrieve the source document
+    # retrieve the source document
     async def duplicate_input(
         self,
         scope: AccessScope,
@@ -55,7 +54,7 @@ class PostgresArchive:
 
         return rows[0] if rows else None
 
-    #will do exact duplicate detection
+    # will do exact duplicate detection
     # Finds other authorized documents with the same stored file checksum.
     async def exact_duplicates(
         self,
@@ -91,7 +90,7 @@ class PostgresArchive:
             limit,
         )
 
-    #this uses vector databases
+    # this uses vector databases
     async def near_candidates(
         self,
         scope: AccessScope,
@@ -129,9 +128,6 @@ class PostgresArchive:
             scope.archive_version_id,
             limit,
         )
-
-
-    
 
     async def versions(
         self, scope: AccessScope, historical: bool, ids: list[int] | None, kind: str | None, year: int | None
