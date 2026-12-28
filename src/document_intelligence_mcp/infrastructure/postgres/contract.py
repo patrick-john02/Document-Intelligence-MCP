@@ -44,7 +44,6 @@ DUPLICATE_VIEWS = {
         has_checksum:bool
         full_text:text
     """,
-
     "v1_exact_duplicate_pairs": """
         source_version_id:int4
         source_document_id:int4
@@ -110,18 +109,19 @@ async def verify_contract(
     expected: EmbeddingModel | None,
     *,
     archive_pages: bool = False,
-    duplicates:bool=False,
+    duplicates: bool = False,
 ) -> None:
+    # Every view this release knows is allowed, so an upgraded reader starts before a domain is enabled.
+    allowed = DOCUMENT_VIEWS | RETRIEVAL_VIEWS | PAGE_VIEWS | DUPLICATE_VIEWS
+    if not await connection.fetchval(_CHECK_READER, list(allowed)):
+        raise ContractError("Expected the restricted IDS docintel_mcp_ro login with read-only access")
+
     required = (
         DOCUMENT_VIEWS
         | (RETRIEVAL_VIEWS if expected else {})
         | (PAGE_VIEWS if archive_pages else {})
         | (DUPLICATE_VIEWS if duplicates else {})
     )
-    if not await connection.fetchval(_CHECK_READER, list(allowed)):
-        raise ContractError("Expected the restricted IDS docintel_mcp_ro login with read-only access")
-
-    required = DOCUMENT_VIEWS | (RETRIEVAL_VIEWS if expected else {}) | (PAGE_VIEWS if archive_pages else {})
     rows = await connection.fetch(_COLUMNS, list(required))
     actual = {(view, column, kind) for view, column, kind in rows}
     for view, declaration in required.items():

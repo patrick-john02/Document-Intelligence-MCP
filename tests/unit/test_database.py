@@ -12,6 +12,8 @@ from document_intelligence_mcp.config import EmbeddingModel, Settings, load_sett
 from document_intelligence_mcp.container import AppContainer
 from document_intelligence_mcp.infrastructure.postgres.contract import (
     DOCUMENT_VIEWS,
+    DUPLICATE_VIEWS,
+    PAGE_VIEWS,
     RETRIEVAL_VIEWS,
     ContractError,
     verify_contract,
@@ -69,8 +71,18 @@ def _connection() -> AsyncMock:
 async def test_documents_skip_model_query() -> None:
     connection = _connection()
     await verify_contract(connection, None)
+    allowed = DOCUMENT_VIEWS | RETRIEVAL_VIEWS | PAGE_VIEWS | DUPLICATE_VIEWS
+    assert set(connection.fetchval.await_args.args[1]) == set(allowed)
     connection.fetch.assert_awaited_once()
     assert set(connection.fetch.await_args.args[1]) == set(DOCUMENT_VIEWS)
+
+
+@pytest.mark.anyio
+async def test_duplicate_views_required_when_enabled() -> None:
+    connection = _connection()
+    with pytest.raises(ContractError, match="v1_duplicate_inputs"):
+        await verify_contract(connection, None, duplicates=True)
+    assert set(connection.fetch.await_args.args[1]) == set(DOCUMENT_VIEWS | DUPLICATE_VIEWS)
 
 
 @pytest.mark.anyio
