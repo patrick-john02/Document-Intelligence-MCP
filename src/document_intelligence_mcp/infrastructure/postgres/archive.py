@@ -8,10 +8,22 @@ from document_intelligence_mcp.domain.access import AccessScope
 from document_intelligence_mcp.domain.ports import Row
 from document_intelligence_mcp.infrastructure.postgres.pool import Database
 
-_SCOPE = """
-    v.clearance_level = ANY($1::text[])
+
+def _readable(clearance: str, owner: str) -> str:
+    """Clearance AND a grant, for one document. Mirrors IDS principal_sql_clause (ADR-0005)."""
+    return f"""(
+        {clearance} = ANY($1::text[])
+        AND ($4::bool OR {owner} = $3::int OR ($5::bool AND {clearance} = 'public'))
+    )"""
+
+
+# $1-$5 are always the caller's scope, bound by _fetch. Query arguments start at $6.
+_SCOPE = (
+    _readable("v.clearance_level", "v.owner_id")
+    + """
     AND ($2::int[] IS NULL OR v.document_id = ANY($2))
 """
+)
 _HITS = """
     v.*, c.chunk_id, c.page_number, c.parent_chunk_id, c.content, c.chunk_index,
     c.section_title, coalesce(c.chunk_type,'paragraph') AS chunk_type
@@ -26,7 +38,15 @@ class PostgresArchive:
 
     async def _fetch(self, scope: AccessScope, sql: str, *args: Any) -> list[Row]:
         async with self.database.acquire() as con:
-            rows = await con.fetch(sql, scope.clearance_levels, scope.target_doc_ids, *args)
+            rows = await con.fetch(
+                sql,
+                scope.clearance_levels,
+                scope.target_doc_ids,
+                scope.user_id,
+                scope.read_all,
+                scope.read_public,
+                *args,
+            )
         return [dict(r) for r in rows]
 
     # retrieve the source document
@@ -46,7 +66,7 @@ class PostgresArchive:
             WHERE """
             + _SCOPE
             + """
-              AND v.document_version_id = $3
+              AND v.document_version_id = $6
             LIMIT 1
             """,
             scope.archive_version_id,
@@ -72,19 +92,20 @@ class PostgresArchive:
 
             FROM mcp_contract.v1_exact_duplicate_pairs p
 
-            WHERE p.source_version_id = $3
+            WHERE p.source_version_id = $6
 
-              AND p.source_clearance = ANY($1::text[])
-
-              AND p.candidate_clearance = ANY($1::text[])
-
+              AND """
+            + _readable("p.source_clearance", "p.source_owner_id")
+            + " AND "
+            + _readable("p.candidate_clearance", "p.candidate_owner_id")
+            + """
               AND $2::int[] IS NULL
 
             ORDER BY
                 p.candidate_document_id,
                 p.candidate_version_id DESC
 
-            LIMIT $4
+            LIMIT $7
             """,
             scope.archive_version_id,
             limit,
@@ -111,19 +132,20 @@ class PostgresArchive:
             JOIN mcp_contract.v1_duplicate_inputs candidate
               ON candidate.document_id <> source.document_id
 
-            WHERE source.document_version_id = $3
+            WHERE source.document_version_id = $6
 
-              AND source.clearance_level = ANY($1::text[])
-
-              AND candidate.clearance_level = ANY($1::text[])
-
+              AND """
+            + _readable("source.clearance_level", "source.owner_id")
+            + " AND "
+            + _readable("candidate.clearance_level", "candidate.owner_id")
+            + """
               AND candidate.is_current
 
               AND $2::int[] IS NULL
 
             ORDER BY candidate.document_version_id DESC
 
-            LIMIT $4
+            LIMIT $7
             """,
             scope.archive_version_id,
             limit,
@@ -139,10 +161,10 @@ class PostgresArchive:
             WHERE """
             + _SCOPE
             + """
-              AND ($3::bool OR v.is_current)
-              AND ($4::int[] IS NULL OR v.document_id=ANY($4))
-              AND ($5::text IS NULL OR v.doc_type=$5)
-              AND ($6::int IS NULL OR extract(year from v.series_years)=$6)
+              AND ($6::bool OR v.is_current)
+              AND ($7::int[] IS NULL OR v.document_id=ANY($7))
+              AND ($8::text IS NULL OR v.doc_type=$8)
+              AND ($9::int IS NULL OR extract(year from v.series_years)=$9)
         """,
             historical,
             scope.restrict(ids),
@@ -158,7 +180,7 @@ class PostgresArchive:
             """
             SELECT v.document_id, v.document_version_id, v.file_name, v.title,
                    p.page_number, p.page_count,
-                   CASE WHEN p.page_number >= $4 THEN left(
+                   CASE WHEN p.page_number >= $7 THEN left(
                        regexp_replace(p.content, '^[[:space:]]+|[[:space:]]+$', '', 'g'), 6001
                    ) END AS content
             FROM mcp_contract.v1_archive_pages p
@@ -166,8 +188,8 @@ class PostgresArchive:
             WHERE """
             + _SCOPE
             + """
-              AND v.document_version_id = $3
-              AND (p.page_number BETWEEN $4 AND $5 OR ($4 > p.page_count AND p.page_number = 1))
+              AND v.document_version_id = $6
+              AND (p.page_number BETWEEN $7 AND $8 OR ($7 > p.page_count AND p.page_number = 1))
             ORDER BY p.page_number LIMIT 3
         """,
             scope.archive_version_id,
@@ -185,7 +207,7 @@ class PostgresArchive:
             WHERE """
             + _SCOPE
             + """
-              AND v.document_version_id=$3 AND p.parent_id=$4 LIMIT 1
+              AND v.document_version_id=$6 AND p.parent_id=$7 LIMIT 1
         """,
             version,
             parent_id,
@@ -203,8 +225,8 @@ class PostgresArchive:
             + _SCOPE
             + """
                   AND v.is_current
-                  AND CASE WHEN $4::bool THEN v.document_id::text=$3
-                       ELSE lower(v.title)=lower($3) OR lower(v.file_name)=lower($3) END
+                  AND CASE WHEN $7::bool THEN v.document_id::text=$6
+                       ELSE lower(v.title)=lower($6) OR lower(v.file_name)=lower($6) END
                 ORDER BY v.document_id, v.version_number DESC LIMIT 1
             ), fragments AS (
                 SELECT v.*, c.page_number, c.chunk_id,c.chunk_index,left(c.content,6001) AS content,
@@ -224,14 +246,14 @@ class PostgresArchive:
             "SELECT "
             + _HITS
             + """,
-                c.embedding OPERATOR(public.<=>) $4::public.vector AS vector_score
+                c.embedding OPERATOR(public.<=>) $7::public.vector AS vector_score
             FROM mcp_contract.v1_chunk_embeddings c
             JOIN mcp_contract.v1_document_versions v USING(document_version_id)
             WHERE """
             + _SCOPE
             + """
-              AND v.document_version_id=ANY($3::int[])
-            ORDER BY vector_score LIMIT $5
+              AND v.document_version_id=ANY($6::int[])
+            ORDER BY vector_score LIMIT $8
         """,
             ids,
             vector,
@@ -248,16 +270,16 @@ class PostgresArchive:
                 ts_rank(c.search_vector,q) AS lexical_score
             FROM mcp_contract.v1_chunks c
             JOIN mcp_contract.v1_document_versions v USING(document_version_id)
-            CROSS JOIN plainto_tsquery('english',$4) q
+            CROSS JOIN plainto_tsquery('english',$7) q
             CROSS JOIN LATERAL to_tsvector('english',coalesce(v.title,'')||' '||
                 coalesce(v.department_order,'')||' '||coalesce(v.file_name,'')) AS meta
             WHERE """
             + _SCOPE
             + """
-              AND v.document_version_id=ANY($3::int[])
-              AND (c.search_vector @@ q OR ($5::bool AND c.content ILIKE $6)
+              AND v.document_version_id=ANY($6::int[])
+              AND (c.search_vector @@ q OR ($8::bool AND c.content ILIKE $9)
                    OR (c.chunk_index<3 AND meta @@ q))
-            ORDER BY ts_rank(c.search_vector,q)+ts_rank(meta,q) DESC,c.chunk_index ASC LIMIT $7
+            ORDER BY ts_rank(c.search_vector,q)+ts_rank(meta,q) DESC,c.chunk_index ASC LIMIT $10
         """,
             ids,
             query,
@@ -274,17 +296,17 @@ class PostgresArchive:
                 SELECT v.* FROM mcp_contract.v1_document_versions v
                 WHERE """
             + _SCOPE
-            + """ AND v.document_version_id=ANY($3::int[])
+            + """ AND v.document_version_id=ANY($6::int[])
             ), hits AS (
                 SELECT c.document_version_id,c.page_number,c.chunk_id,c.chunk_index,c.content
                 FROM mcp_contract.v1_chunks c JOIN eligible USING(document_version_id)
-                WHERE c.content ~* $4 ORDER BY c.document_version_id,c.chunk_index LIMIT 200
+                WHERE c.content ~* $7 ORDER BY c.document_version_id,c.chunk_index LIMIT 200
             )
             SELECT v.*, v.document_version_id AS version_id,
-                   (v.title ~* $4 OR v.file_name ~* $4) AS title_hit,
+                   (v.title ~* $7 OR v.file_name ~* $7) AS title_hit,
                    h.content,h.chunk_id,h.page_number
             FROM eligible v LEFT JOIN hits h USING(document_version_id)
-            WHERE h.chunk_id IS NOT NULL OR v.title ~* $4 OR v.file_name ~* $4
+            WHERE h.chunk_id IS NOT NULL OR v.title ~* $7 OR v.file_name ~* $7
             ORDER BY v.document_version_id,h.chunk_index
         """,
             ids,

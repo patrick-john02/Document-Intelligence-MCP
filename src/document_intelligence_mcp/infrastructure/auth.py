@@ -1,7 +1,7 @@
 """Verify IDS-issued request tokens before any protected operation."""
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
@@ -10,14 +10,21 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from document_intelligence_mcp.domain.access import AccessScope
 
+# Renamed when ownership became mandatory (ADR-0005). A server that predates the ownership check
+# rejects this scope, so a newer IDS can never have its narrower grants silently ignored.
+READ_SCOPE = "documents:read:v2"
+MAX_ID = 2147483647
+
 
 class Claims(BaseModel):
     model_config = ConfigDict(strict=True)
-    sub: str = Field(min_length=1)
+    sub: str = Field(pattern=r"^[1-9][0-9]{0,9}$")
     scope: str
     iat: int
     exp: int
     clearance_levels: list[str] = Field(min_length=1)
+    # Required even when empty. An empty list means the caller reads only their own documents.
+    document_grants: list[Literal["read_all", "read_public"]]
     target_doc_ids: list[Annotated[int, Field(gt=0, le=2147483647)]] | None = None
     archive_version_id: int | None = Field(default=None, gt=0, le=2147483647)
 
@@ -47,6 +54,8 @@ class TokenVerifier:
         c = Claims.model_validate(payload)
         if not 0 < c.exp - c.iat <= 600:
             raise ValueError("Invalid lifetime")
+        if int(c.sub) > MAX_ID:
+            raise ValueError("Invalid subject")
         scopes = set(c.scope.split())
         if duplicates:
             # One source version, compared against the whole archive the clearance allows.
@@ -63,7 +72,7 @@ class TokenVerifier:
         elif (
             "archive_version_id" in payload
             or scopes & {"archive:pages", "archive:duplicates"}
-            or "documents:read" not in scopes
+            or READ_SCOPE not in scopes
         ):
             raise ValueError("Invalid document scope")
         if "target_doc_ids" in payload and c.target_doc_ids is None:
@@ -71,8 +80,10 @@ class TokenVerifier:
         if not set(c.clearance_levels) <= {"public", "internal", "confidential", "secret", "top_secret"}:
             raise ValueError("Invalid clearance")
         return AccessScope(
-            c.sub,
-            tuple(c.clearance_levels),
-            None if c.target_doc_ids is None else tuple(c.target_doc_ids),
-            c.archive_version_id,
+            user_id=int(c.sub),
+            clearance_levels=tuple(c.clearance_levels),
+            read_all="read_all" in c.document_grants,
+            read_public="read_public" in c.document_grants,
+            target_doc_ids=None if c.target_doc_ids is None else tuple(c.target_doc_ids),
+            archive_version_id=c.archive_version_id,
         )

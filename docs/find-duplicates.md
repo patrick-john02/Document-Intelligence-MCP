@@ -1,5 +1,7 @@
 # Handoff: migrate duplicate checks to MCP (`find_duplicates`, wave 2)
 
+> **Do not apply patch 2 as is.** It checks clearance but not ownership. Update it for [ADR-0005](adr/0005-document-ownership.md) first.
+
 **For:** the engineer who carries out the migration. **Status:** the code is ready as two patches. Nothing has been
 applied to `main`. Both patches were applied in order to a fresh clone of `main` at `141888e`. There, every CI step
 passed: `ruff check`, `ruff format --check`, `mypy`, `lint-imports` and `pytest` (132 passed, 3 DB tests skipped).

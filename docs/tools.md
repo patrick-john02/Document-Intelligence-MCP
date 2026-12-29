@@ -14,7 +14,7 @@ This is the public, agent-facing contract. The authoritative machine-readable ve
 
 ## Authenticated archive tools
 
-These read-only tools take their access scope from the signed IDS token on each call. Each returns IDS-compatible text plus structured `results` and `sources`. A denied document looks missing. Infrastructure errors produce a tool error with no sources.
+These read-only tools take their access scope from the signed IDS token on each call. Each returns IDS-compatible text plus structured `results` and `sources`. The caller reads only documents within their clearance that they own or hold a grant for ([ADR-0005](adr/0005-document-ownership.md)). A denied document looks missing. Infrastructure errors produce a tool error with no sources.
 
 | Tool | Domain | Behavior |
 |---|---|---|

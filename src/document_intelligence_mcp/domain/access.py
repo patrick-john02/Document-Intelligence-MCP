@@ -1,10 +1,14 @@
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class AccessScope:
-    subject: str
+    """Who is asking and what they may read. The grants have no default, so none can be forgotten."""
+
+    user_id: int
     clearance_levels: tuple[str, ...]
+    read_all: bool
+    read_public: bool
     target_doc_ids: tuple[int, ...] | None = None
     archive_version_id: int | None = None
 

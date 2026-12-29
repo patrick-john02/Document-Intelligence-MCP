@@ -12,7 +12,7 @@ DOCUMENT_VIEWS = {
         document_id:int4 document_version_id:int4 title:varchar file_name:varchar
         department_order:varchar series_years:date version_number:int4 doc_type:varchar
         classification_status:varchar clearance_level:text is_current:bool is_deleted:bool
-        status:varchar needs_text_review:bool text_verified:bool""",
+        status:varchar needs_text_review:bool text_verified:bool owner_id:int4""",
     "v1_chunks": """
         chunk_row_id:int4 document_id:int4 document_version_id:int4 chunk_id:text
         chunk_index:int4 content:text page_number:int4 token_count:int4 parent_chunk_id:varchar
@@ -43,6 +43,7 @@ DUPLICATE_VIEWS = {
         is_current:bool
         has_checksum:bool
         full_text:text
+        owner_id:int4
     """,
     "v1_exact_duplicate_pairs": """
         source_version_id:int4
@@ -53,6 +54,8 @@ DUPLICATE_VIEWS = {
         file_name:varchar
         title:varchar
         candidate_clearance:text
+        source_owner_id:int4
+        candidate_owner_id:int4
     """,
 }
 

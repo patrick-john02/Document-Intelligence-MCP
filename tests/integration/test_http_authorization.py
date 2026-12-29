@@ -72,20 +72,22 @@ def call(make_settings, signer, archive, tmp_path, monkeypatch):
     app = create_server(settings).streamable_http_app(**http_options(settings))
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
 
-        def invoke(*, extra=None, wrong_key=False, pages=None, **claims):
+        def invoke(*, extra=None, wrong_key=False, pages=None, omit=None, **claims):
             now = int(time.time())
             payload = (
                 dict(
                     iss="ids",
                     aud="docintel-mcp",
-                    sub="one",
+                    sub="1",
                     iat=now,
                     exp=now + 300,
-                    scope="documents:read",
+                    scope="documents:read:v2",
+                    document_grants=[],
                     clearance_levels=["internal"],
                 )
                 | claims
             )
+            payload.pop(omit, None)
             signing_key = (
                 rsa.generate_private_key(public_exponent=65537, key_size=2048) if wrong_key else signer
             )
@@ -124,11 +126,46 @@ def call(make_settings, signer, archive, tmp_path, monkeypatch):
         {"target_doc_ids": [True]},
         {"clearance_levels": ["admin"]},
         {"extra": {"clearance_levels": ["secret"]}},
+        {"extra": {"document_grants": ["read_all"]}},
+        {"scope": "documents:read"},  # issued by an IDS that predates ownership
+        {"document_grants": None},
+        {"document_grants": "read_all"},
+        {"document_grants": ["read_everything"]},
+        {"document_grants": [True]},
+        {"omit": "document_grants"},
+        {"sub": "one"},
+        {"sub": ""},
+        {"sub": "0"},
+        {"sub": "-1"},
+        {"sub": "1 OR 1=1"},
+        {"sub": "1\n"},
+        {"sub": "\u0661"},
+        {"sub": "2147483648"},
     ],
 )
 def test_invalid_identity_stops_before_database(call, archive, claims):
     assert call(**claims)["isError"]
     archive.parent.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("grants", "read_all", "read_public"),
+    [
+        ([], False, False),
+        (["read_public"], False, True),
+        (["read_all"], True, False),
+        (["read_all", "read_public"], True, True),
+    ],
+)
+def test_signed_identity_and_grants_reach_the_query(call, archive, grants, read_all, read_public):
+    assert not call(sub="42", document_grants=grants, target_doc_ids=[10])["isError"]
+    assert archive.parent.await_args.args[0] == AccessScope(
+        user_id=42,
+        clearance_levels=("internal",),
+        read_all=read_all,
+        read_public=read_public,
+        target_doc_ids=(10,),
+    )
 
 
 def test_parent_context_access_is_per_call(call):
@@ -155,8 +192,9 @@ PAGE_CLAIMS = dict(scope="archive:pages", target_doc_ids=[10], archive_version_i
 @pytest.mark.parametrize(
     "change",
     [
-        {"scope": "documents:read"},
-        {"scope": "documents:read archive:pages"},
+        {"scope": "documents:read:v2"},
+        {"scope": "documents:read:v2 archive:pages"},
+        {"omit": "document_grants"},
         {"archive_version_id": None},
         {"archive_version_id": True},
         {"archive_version_id": 0},
@@ -193,7 +231,14 @@ def test_tokens_cannot_cross_operations(call, archive):
 
 
 def test_signed_page_range_and_budget(call, archive):
-    scope = AccessScope("one", ("internal",), (10,), 42)
+    scope = AccessScope(
+        user_id=1,
+        clearance_levels=("internal",),
+        read_all=False,
+        read_public=False,
+        target_doc_ids=(10,),
+        archive_version_id=42,
+    )
     archive.pages.return_value = [
         dict(
             document_id=10,

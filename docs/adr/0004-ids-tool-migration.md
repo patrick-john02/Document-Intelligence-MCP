@@ -3,6 +3,7 @@
 - **Status:** Accepted (wave 1 implemented in Phases 1–2)
 - **Date:** 2026-12-20
 - **Extends:** ADR-0002 (read-only views), ADR-0003 (identity as a signed JWT)
+- **Amended by:** [ADR-0005](0005-document-ownership.md) (ownership, `document_grants` and the scope in rule 2)
 
 ## Follow-up on 2026-12-22
 

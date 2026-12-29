@@ -55,7 +55,7 @@ if the key path is missing. To register the tools, use stateless HTTP and set
 `DIMCP_JWT_PUBLIC_KEY_FILE` to the PEM public key corresponding to the IDS
 signing key. Set `DIMCP_JWT_ISSUER` to the IDS issuer (default `ids`).
 Only IDS needs the private key. Each chat document or retrieval call requires an RS256 bearer
-token for `docintel-mcp` with `documents:read`, a subject, issuance and expiry
+token for `docintel-mcp` with `documents:read:v2`, a numeric user ID as subject, `document_grants`, issuance and expiry
 times at most ten minutes apart, and resolved `clearance_levels`. An omitted
 `target_doc_ids` permits any cleared document. An empty list permits none.
 

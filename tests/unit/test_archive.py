@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,7 +10,9 @@ from document_intelligence_mcp.domain.render import UNVERIFIED_NOTE
 from document_intelligence_mcp.services.documents import Documents
 from document_intelligence_mcp.services.retrieval import Retrieval, SearchUnavailableError
 
-scope = AccessScope("test", ("public",), (10,))
+scope = AccessScope(
+    user_id=1, clearance_levels=("public",), read_all=False, read_public=False, target_doc_ids=(10,)
+)
 hit = dict(
     document_id=10,
     document_version_id=1,
@@ -27,8 +30,8 @@ hit = dict(
 def test_access_scope():
     assert scope.restrict([10, 30]) == [10]
     assert scope.restrict([30]) == [10]
-    assert AccessScope("test", ("public",), ()).restrict(None) == []
-    assert AccessScope("test", ("public",)).restrict(None) is None
+    assert replace(scope, target_doc_ids=()).restrict(None) == []
+    assert replace(scope, target_doc_ids=None).restrict(None) is None
 
 
 def test_document_types_and_codes():
