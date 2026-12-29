@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import logging
 from collections.abc import Iterator
@@ -60,6 +61,19 @@ def test_text_format(make_settings: SettingsFactory, capsys: pytest.CaptureFixtu
     assert out == ""
     assert "WARNING" in err
     assert "dimcp.test: plain" in err
+
+
+@pytest.mark.parametrize("code", [10048, errno.EADDRINUSE, errno.EACCES])
+def test_http_port_hint_only_for_address_conflicts(
+    make_settings: SettingsFactory, capsys: pytest.CaptureFixture[str], code: int
+) -> None:
+    configure_logging(make_settings(transport="http"))
+    error = OSError(code, "bind failed")
+    logging.getLogger("uvicorn.error").error(error)
+
+    message = json.loads(capsys.readouterr().err)["msg"]
+    assert str(error) in message
+    assert ("--port" in message) == (code != errno.EACCES)
 
 
 def test_configure_is_idempotent(make_settings: SettingsFactory) -> None:

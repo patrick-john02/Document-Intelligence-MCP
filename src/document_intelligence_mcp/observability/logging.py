@@ -6,9 +6,11 @@ stream, so a single stray line there corrupts the protocol.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import sys
+from copy import copy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -47,6 +49,18 @@ class JsonFormatter(logging.Formatter):
 _TEXT_FORMAT = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
 
 
+def _http_bind_hint(record: logging.LogRecord) -> bool | logging.LogRecord:
+    # Uvicorn logs the OSError directly and exits after lifespan shutdown.
+    error = record.msg
+    if record.name != "uvicorn.error" or not isinstance(error, OSError):
+        return True
+    if error.errno not in (errno.EADDRINUSE, 10048):  # Windows WSAEADDRINUSE
+        return True
+    hinted = copy(record)
+    hinted.msg = f"{error}. Check for a running DocIntel instance or choose a different --port."
+    return hinted
+
+
 def configure_logging(settings: Settings) -> None:
     """Install a single stderr handler on the root logger. Safe to call more than once."""
     root = logging.getLogger()
@@ -55,6 +69,8 @@ def configure_logging(settings: Settings) -> None:
             root.removeHandler(handler)
 
     handler = logging.StreamHandler(sys.stderr)
+    if settings.transport == "http":
+        handler.addFilter(_http_bind_hint)
     setattr(handler, _HANDLER_MARKER, True)
     handler.setFormatter(
         JsonFormatter() if settings.log_format == "json" else logging.Formatter(_TEXT_FORMAT)

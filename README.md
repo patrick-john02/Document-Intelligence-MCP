@@ -28,6 +28,7 @@ uv run docintel-mcp
 Inspect it interactively with [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
 
 ```sh
+npx @modelcontextprotocol/inspector
 npx @modelcontextprotocol/inspector uv run docintel-mcp
 http://localhost:6274
 ```
@@ -37,11 +38,23 @@ http://localhost:6274
 
 ```sh
 uv run docintel-mcp --transport http --port 8001
+# Run these checks in a second terminal
 curl http://127.0.0.1:8001/healthz   # {"status":"ok"}
 curl http://127.0.0.1:8001/readyz    # {"status":"ready"}
 ```
 
 The MCP endpoint is `http://127.0.0.1:8001/mcp`, using stateless streamable HTTP. Requests with an unexpected `Host` header are rejected. When you bind to `0.0.0.0` or run with `DIMCP_ENVIRONMENT=prod`, you must set `DIMCP_ALLOWED_HOSTS`. All settings are listed in [`.env.example`](.env.example).
+
+### Port already in use (WinError 10048)
+
+Uvicorn opens the listening socket after application startup. If binding fails,
+check which process owns the port. In PowerShell, run `netstat -ano -p tcp | Select-String ':8001\s'`
+and look for the PID on the `LISTENING` row. If your DocIntel server is already
+running and `/readyz` returns `ready`, use the existing endpoint. To restart it,
+press Ctrl+C in its original terminal before launching it again.
+
+For a second instance, choose a free port with `uv run docintel-mcp --transport http --port 8002`
+and point the client to `http://127.0.0.1:8002/mcp`.
 
 ## IDS database startup
 

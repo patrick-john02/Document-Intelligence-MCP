@@ -56,7 +56,9 @@ def make_lifespan(container: AppContainer) -> Lifespan:
                         )
             container.readiness.ready = True
             container.readiness.reason = "ready"
-            logger.info("server ready", extra={"enabled_domains": container.settings.enabled_domains})
+            logger.info(
+                "application resources ready", extra={"enabled_domains": container.settings.enabled_domains}
+            )
             try:
                 yield active
             finally:
